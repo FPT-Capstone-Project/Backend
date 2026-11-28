@@ -1,3 +1,4 @@
+const { publishConsultationUpdate } = require('../socket');
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
 
@@ -444,7 +445,7 @@ async function createConsultation(issueId, question, createdBy) {
     const result = await client.query(
       `INSERT INTO expert_consultations (issue_id, question)
        VALUES ($1, $2) RETURNING *`,
-      [issueId, question],
+      [issueId, CHAT_PREFIX + JSON.stringify({ question, askedBy: createdBy, messages: [] })],
     );
     await client.query(
       `UPDATE cultivation_issues SET status = 'WAITING_EXPERT' WHERE issue_id = $1`,
@@ -464,7 +465,8 @@ async function createConsultation(issueId, question, createdBy) {
       [`New expert consultation requested for issue ${issueId}.`, createdBy, result.rows[0].consultation_id],
     );
     await client.query('COMMIT');
-    return result.rows[0];
+    publishConsultationUpdate(result.rows[0].consultation_id, 'REQUESTED');
+    return publicConsultation(result.rows[0]);
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -536,6 +538,7 @@ async function createConsultationMessage(consultationId, message, senderId, opti
         options.isExpert ? consultation.reported_by : consultation.expert_id,
         options.isExpert ? 'CULTIVATION_ISSUE' : 'EXPERT_CONSULTATION']);
     await client.query('COMMIT');
+    publishConsultationUpdate(consultationId, 'MESSAGE', consultation.expert_id == null);
     return saved;
   } catch (error) {
     await client.query('ROLLBACK');
@@ -565,9 +568,13 @@ async function findConsultationMessages(consultationId) {
     messages.push({ message_id: `legacy-${i}`, sender_id: consultation.reported_by,
       sender_name: consultation.sender_name, message: (parts[i + 1] || '').trim(), created_at: parts[i] });
   }
-  const ids = [...new Set(conversation.messages.map((m) => m.sender_id))];
+  const ids = [...new Set([conversation.askedBy, ...conversation.messages.map((m) => m.sender_id)].filter(id => id != null))];
   const senders = ids.length ? await pool.query('SELECT user_id, full_name FROM users WHERE user_id = ANY($1::integer[])', [ids]) : { rows: [] };
   const names = new Map(senders.rows.map((u) => [String(u.user_id), u.full_name]));
+  if (conversation.askedBy != null) {
+    messages[0].sender_id = conversation.askedBy;
+    messages[0].sender_name = names.get(String(conversation.askedBy)) || '';
+  }
   return [...messages, ...conversation.messages.map((m) => ({ ...m, sender_name: names.get(String(m.sender_id)) || '' }))]
     .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
 }
@@ -603,9 +610,11 @@ async function findConsultation(consultationId) {
   const result = await pool.query(
     `SELECT ec.*, ci.reported_by, ci.title AS issue_title, ci.status AS issue_status,
             ci.severity, COALESCE(st.session_id, ssi.session_id) AS session_id,
-            o.user_id AS customer_id
+            o.user_id AS customer_id, expert.full_name AS expert_name, reporter.full_name AS reported_by_name
      FROM expert_consultations ec
      INNER JOIN cultivation_issues ci ON ci.issue_id = ec.issue_id
+     LEFT JOIN users expert ON expert.user_id = ec.expert_id
+     LEFT JOIN users reporter ON reporter.user_id = ci.reported_by
      LEFT JOIN cultivation_session_trays st ON st.session_tray_id = ci.session_tray_id
      LEFT JOIN spawn_inspections spi ON spi.inspection_id = ci.spawn_inspection_id
      LEFT JOIN cultivation_sessions ssi ON ssi.session_id = spi.session_id
@@ -659,6 +668,7 @@ async function assignConsultation(consultationId, expertId) {
       [consultation.issue_id, expertId],
     );
     await client.query('COMMIT');
+    publishConsultationUpdate(consultationId, 'ASSIGNED');
     return publicConsultation(assigned.rows[0]);
   } catch (error) {
     await client.query('ROLLBACK');
@@ -741,6 +751,7 @@ async function respondToConsultation(consultationId, response, actorId) {
       ],
     );
     await client.query('COMMIT');
+    publishConsultationUpdate(consultationId, 'RESPONDED');
     return publicConsultation(updated.rows[0]);
   } catch (error) {
     await client.query('ROLLBACK');
@@ -807,6 +818,7 @@ async function createTreatment(consultationId, data, performedBy) {
       ],
     );
     await client.query('COMMIT');
+    publishConsultationUpdate(consultationId, 'TREATED');
     return treatment.rows[0];
   } catch (error) {
     await client.query('ROLLBACK');
@@ -949,6 +961,7 @@ async function reviewTreatment(treatmentLogId, review, reviewerId) {
       ],
     );
     await client.query('COMMIT');
+    publishConsultationUpdate(treatment.consultation_id, 'REVIEWED');
     return { ...created.rows[0], issue_status: issueUpdate.rows[0].status };
   } catch (error) {
     await client.query('ROLLBACK');
@@ -1032,6 +1045,7 @@ async function closeConsultation(consultationId, expertId, data) {
       ],
     );
     await client.query('COMMIT');
+    publishConsultationUpdate(consultationId, 'CLOSED');
     return {
       ...publicConsultation(updatedConsultation.rows[0]),
       issue_status: updatedIssue.rows[0].status,
@@ -1142,6 +1156,7 @@ async function resolveIssue(issueId, reviewerId, comment) {
       ],
     );
     await client.query('COMMIT');
+    publishConsultationUpdate(consultationId, 'RESOLVED');
     return {
       ...updatedIssue.rows[0],
       consultation_status: 'CLOSED',
@@ -1195,6 +1210,7 @@ async function createTreatmentMedia(treatmentLogId, media, uploadedBy, mediaStag
       ],
     );
     await client.query('COMMIT');
+    publishConsultationUpdate(status.rows[0].consultation_id, 'MEDIA', false);
     return result.rows[0];
   } catch (error) {
     await client.query('ROLLBACK');

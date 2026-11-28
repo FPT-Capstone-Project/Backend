@@ -15,7 +15,7 @@ Các phản hồi chuyên môn từ thời điểm cập nhật được lưu th
 
 - Farm Operator mở báo cáo → **Nhờ chuyên gia** → nhập nội dung, chọn **Đính kèm ảnh** → gửi yêu cầu. Ảnh được tải trước khi gửi yêu cầu; nếu lỗi có thể tiếp tục yêu cầu đã lưu.
 - Expert nhận tư vấn rồi mở **Trao đổi trong yêu cầu**. Hai bên gửi được nhiều tin và ảnh, kể cả sau khi consultation là `ANSWERED`, lúc chờ duyệt và khi theo dõi.
-- Tin nhắn có người gửi, thời gian, ảnh có thể bấm xem lớn. Hội thoại tải mới mỗi 5 giây khi app đang hoạt động; có nút tải lại.
+- Tin nhắn có người gửi, thời gian, ảnh có thể bấm xem lớn. Socket.IO báo cập nhật ngay sau khi lưu. Mobile tải lại qua REST khi kết nối lại và kiểm tra dự phòng mỗi 30 giây khi ứng dụng đang hoạt động.
 - Gửi tin/ảnh không thay đổi trạng thái xử lý và không hoàn tất yêu cầu. Expert vẫn gửi chẩn đoán/hướng xử lý, Operator ghi nhận xử lý, Expert duyệt rồi chọn **Đã ổn — Hoàn tất yêu cầu** khi issue `MONITORING`.
 - Sau hoàn tất, hội thoại chỉ đọc. Expert khác chưa được phân công và Customer không được gửi tin.
 

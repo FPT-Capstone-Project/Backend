@@ -68,6 +68,7 @@ function createSocketServer(httpServer, {
     const rooms = [`user:${userId}`];
     if (Number(user.role_id) === 1) rooms.push('admin');
     else if (isExpertRole(user.role_name)) rooms.push('expert');
+    if (Number(user.role_id) === 2) rooms.push('farm-operator');
     await socket.join(rooms);
     next();
   });
@@ -190,10 +191,27 @@ function emitToRoom(roomId, event, payload) {
   getSocketServer().to(`room:${parsedRoomId}`).emit(event, payload);
 }
 
+// Detail updates reach authorized subscribers. Queue updates carry no case data.
+function publishConsultationUpdate(consultationId, changeType, refreshQueue = true) {
+  if (!socketServer) return;
+  try {
+    const id = Number(consultationId);
+    if (Number.isSafeInteger(id) && id > 0) {
+      socketServer.to(`consultation:${id}`).emit('consultation:updated', { consultationId: id, changeType });
+    }
+    if (refreshQueue) {
+      socketServer.to(['expert', 'admin', 'farm-operator']).emit('consultation:queue.updated', {});
+    }
+  } catch (error) {
+    console.error('Unable to publish consultation update:', error.message);
+  }
+}
+
 module.exports = {
   createSocketServer,
   initializeSocketServer,
   getSocketServer,
+  publishConsultationUpdate,
   emitToUser,
   emitToSession,
   emitToRoom,
