@@ -168,6 +168,12 @@ Automatic camera inspection uses the same event with `"inspectionSource": "AUTO"
 }
 ```
 
+### Consultation updates
+
+`consultation:updated` is delivered to the authorized `consultation:{id}` room after a successful write. The payload contains only the numeric `consultationId` and a `changeType` of `REQUESTED`, `ASSIGNED`, `MESSAGE`, `RESPONDED`, `TREATED`, `REVIEWED`, `MEDIA`, `CLOSED`, or `RESOLVED`. Refetch the consultation for messages, images, decisions, and author names.
+
+`consultation:queue.updated` carries an empty object to Admin, Farm Operator, and Expert clients when the workflow changes or an unassigned request receives a message. Refetch the current list. An expert viewing an unassigned request can refresh its detail from this signal and subscribe to the consultation room after assignment.
+
 ### IoT/MQTT events
 
 MQTT data is broadcast only after its database write succeeds and only to `room:{roomId}` for the room currently assigned to that registered IoT master. Clients must join the room through the authorized `room:join` request. An unassigned master is persisted where applicable but is not broadcast. The backend does not send MQTT credentials or raw MQTT topics.

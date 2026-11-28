@@ -1,3 +1,4 @@
+const { publishConsultationUpdate } = require('../socket');
 const diseaseModel = require('../models/diseaseManagement.model');
 const cloudinaryService = require('./cloudinary.service');
 const AppError = require('../utils/app-error');
@@ -315,6 +316,11 @@ async function getConsultation(user, consultationId) {
   const id = parseId(consultationId, 'consultationId');
   const consultation = await diseaseModel.findConsultation(id);
   if (!consultation) throw new AppError('Consultation not found', 404);
+  if (consultation.status === 'CLOSED') {
+    const reviews = await diseaseModel.findIssueReviews(consultation.issue_id);
+    consultation.completion_review = reviews.find(review =>
+      review.review_result === 'RESOLVED' && review.treatment_log_id == null);
+  }
   consultation.treatments = await diseaseModel.findTreatments(id);
   consultation.messages = await diseaseModel.findConsultationMessages(id);
   return consultation;
@@ -469,6 +475,7 @@ async function deleteTreatmentMedia(user, treatmentLogId, mediaId) {
   }
   await cloudinaryService.deleteMedia(publicId, resourceType);
   await diseaseModel.deleteTreatmentMedia(id);
+  publishConsultationUpdate(treatment.consultation_id, 'MEDIA', false);
   return { mediaId: id, deleted: true };
 }
 

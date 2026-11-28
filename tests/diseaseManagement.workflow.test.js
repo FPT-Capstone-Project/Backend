@@ -729,3 +729,49 @@ test('WF-06 uses only tables and statuses in the supplied database', async () =>
     await db.close();
   }
 });
+
+test('a committed consultation message reaches a subscribed phone and REST identifies its author', { timeout: 20000 }, async () => {
+  const { once } = require('node:events');
+  const http = require('node:http');
+  const jwt = require('jsonwebtoken');
+  const { io: connect } = require('socket.io-client');
+  const db = await setupDatabase();
+  const service = loadService(db);
+  const server = http.createServer();
+  const secret = 'consultation-workflow-test';
+  const io = require('../src/socket').initializeSocketServer(server, {
+    corsOrigins: ['*'], jwtSecret: secret,
+    findUserById: async () => ({ role_id: 2, role_name: 'Farm Operator', status: 'ACTIVE' }),
+    authorizeRoom: async (_actor, type, id) => type === 'consultation' && id === 1,
+  });
+  let client;
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    client = connect(`http://127.0.0.1:${server.address().port}`, {
+      auth: { token: jwt.sign({ sub: '2' }, secret) }, transports: ['websocket'], reconnection: false,
+    });
+    await once(client, 'connect');
+    const issue = await service.createIssue(user(2, 2), {
+      spawnInspectionId: 1, issueType: 'CONTAMINATION', title: 'Photos', description: 'Review',
+    });
+    const queue = once(client, 'consultation:queue.updated');
+    const consultation = await service.createConsultation(user(1, 1), issue.issue_id, { question: 'Review this photo' });
+    assert.deepEqual(await queue, [{}]);
+    const id = Number(consultation.consultation_id);
+    assert.equal((await client.timeout(2500).emitWithAck('room:join', { type: 'consultation', id })).ok, true);
+    const assigned = once(client, 'consultation:updated');
+    await service.assignConsultation(user(4, 4), id);
+    assert.deepEqual(await assigned, [{ consultationId: id, changeType: 'ASSIGNED' }]);
+    const update = once(client, 'consultation:updated');
+    await service.addConsultationMessage(user(4, 4), id, { message: 'Please send a close-up' });
+    assert.deepEqual(await update, [{ consultationId: id, changeType: 'MESSAGE' }]);
+    const detail = await service.getConsultation(user(2, 2), id);
+    assert.equal(detail.expert_name, 'Expert');
+    assert.equal(detail.reported_by_name, 'Operator');
+    assert.deepEqual(detail.messages.map(message => message.sender_name), ['Admin', 'Expert']);
+  } finally {
+    client?.close();
+    await new Promise(resolve => io.close(resolve));
+    await db.close();
+  }
+});
