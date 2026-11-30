@@ -344,12 +344,8 @@ async function completeHandover(client, request, actorId) {
     [request.harvest_request_id, actorId],
   );
   await client.query(
-    `UPDATE cultivation_sessions 
-     SET status = 'COMPLETED', 
-         harvest_status = 'NOT_READY',
-         end_at = CURRENT_TIMESTAMP 
-     WHERE session_id = $1`, 
-    [request.session_id],
+    `UPDATE cultivation_sessions SET status = 'COMPLETED', harvest_status = 'NOT_READY',
+       end_at = CURRENT_TIMESTAMP WHERE session_id = $1`, [request.session_id],
   );
   const remainingSessions = await client.query(
     `SELECT COUNT(*)::int AS total
