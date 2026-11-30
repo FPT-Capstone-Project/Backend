@@ -85,22 +85,16 @@ async function findSessionOwner(sessionId) {
 
 async function findSessionHistory(sessionId, { from, to, limit, offset }) {
   const values = [sessionId, from ?? null, to ?? null, limit, offset];
-  
-  // First try to get from cultivation_environment_history (for pre-aggregated data)
-  const countResult = await pool.query(
-    `SELECT COUNT(*)::int AS total
-     FROM cultivation_environment_history
-     WHERE session_id = $1
-       AND ($2::timestamptz IS NULL OR period_start >= $2)
-       AND ($3::timestamptz IS NULL OR period_start < $3)`,
-    values.slice(0, 3),
-  );
-  
-  const total = countResult.rows[0].total;
-  
-  // If we have data in environment_history, use it
-  if (total > 0) {
-    const records = await pool.query(
+  const [count, records] = await Promise.all([
+    pool.query(
+      `SELECT COUNT(*)::int AS total
+       FROM cultivation_environment_history
+       WHERE session_id = $1
+         AND ($2::timestamptz IS NULL OR period_start >= $2)
+         AND ($3::timestamptz IS NULL OR period_start < $3)`,
+      values.slice(0, 3),
+    ),
+    pool.query(
       `SELECT session_id, floor_id, period_start, period_end,
               growth_stage, temperature_avg, humidity_avg
        FROM cultivation_environment_history
@@ -110,113 +104,13 @@ async function findSessionHistory(sessionId, { from, to, limit, offset }) {
        ORDER BY period_start ASC, floor_id ASC
        LIMIT $4 OFFSET $5`,
       values,
-    );
-    return { records: records.rows, total };
-  }
-  
-  // Fallback: compute from sensor data
-  const sensorsResult = await pool.query(
-    `WITH session_data AS (
-       SELECT s.session_id, s.start_at::timestamptz AS start_at,
-              s.end_at::timestamptz AS end_at,
-              MIN(st.assigned_at::timestamptz) AS assigned_at
-       FROM cultivation_sessions s
-       LEFT JOIN cultivation_session_trays st ON st.session_id = s.session_id
-       WHERE s.session_id = $1
-       GROUP BY s.session_id, s.start_at, s.end_at
-     ),
-     session_floors AS (
-       SELECT DISTINCT sd.session_id, sd.start_at, sd.end_at, sd.assigned_at,
-              f.floor_id, f.master_id, f.node_address
-       FROM session_data sd
-       LEFT JOIN cultivation_session_trays st ON st.session_id = sd.session_id
-       LEFT JOIN cultivation_trays t ON t.tray_id = st.tray_id
-       LEFT JOIN cultivation_floors f ON f.floor_id = t.floor_id
-       WHERE f.floor_id IS NOT NULL
-     ),
-     sensor_points AS (
-       SELECT sf.session_id, sf.floor_id,
-              date_bin(INTERVAL '10 minutes', r.received_at, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS period_start,
-              AVG(r.temperature) FILTER (WHERE r.temperature BETWEEN -40 AND 125) AS temperature_avg,
-              AVG(r.humidity) FILTER (WHERE r.humidity BETWEEN 0 AND 100) AS humidity_avg
-       FROM session_floors sf
-       INNER JOIN iot_sensor_readings r
-         ON r.master_id = sf.master_id AND r.node_address = sf.node_address
-        AND r.received_at >= GREATEST(sf.assigned_at, $2::timestamptz)
-        AND r.received_at < LEAST(COALESCE(sf.end_at, CURRENT_TIMESTAMP), $3::timestamptz)
-        AND r.is_valid AND NOT r.retained
-       WHERE ($2::timestamptz IS NULL OR r.received_at >= $2)
-         AND ($3::timestamptz IS NULL OR r.received_at < $3)
-       GROUP BY sf.session_id, sf.floor_id, period_start
-     ),
-     final_data AS (
-       SELECT points.session_id, points.floor_id, points.period_start,
-              points.period_start + INTERVAL '10 minutes' AS period_end,
-              COALESCE((
-                SELECT cp.current_stage
-                FROM cultivation_progress cp
-                WHERE cp.session_id = points.session_id
-                  AND cp.current_stage IS NOT NULL
-                  AND cp.updated_at::timestamptz < points.period_start + INTERVAL '10 minutes'
-                ORDER BY cp.updated_at DESC, cp.progress_id DESC
-                LIMIT 1
-              ), 'UNKNOWN') AS growth_stage,
-              points.temperature_avg, points.humidity_avg
-       FROM sensor_points points
-     )
-     SELECT session_id, floor_id, period_start, period_end,
-            growth_stage, temperature_avg, humidity_avg
-     FROM final_data
-     ORDER BY period_start ASC, floor_id ASC
-     LIMIT $4 OFFSET $5`,
-    values,
-  );
-  
-  const countResult2 = await pool.query(
-    `WITH session_data AS (
-       SELECT s.session_id, s.start_at::timestamptz AS start_at,
-              s.end_at::timestamptz AS end_at,
-              MIN(st.assigned_at::timestamptz) AS assigned_at
-       FROM cultivation_sessions s
-       LEFT JOIN cultivation_session_trays st ON st.session_id = s.session_id
-       WHERE s.session_id = $1
-       GROUP BY s.session_id, s.start_at, s.end_at
-     ),
-     session_floors AS (
-       SELECT DISTINCT sd.session_id, sd.start_at, sd.end_at, sd.assigned_at,
-              f.floor_id, f.master_id, f.node_address
-       FROM session_data sd
-       LEFT JOIN cultivation_session_trays st ON st.session_id = sd.session_id
-       LEFT JOIN cultivation_trays t ON t.tray_id = st.tray_id
-       LEFT JOIN cultivation_floors f ON f.floor_id = t.floor_id
-       WHERE f.floor_id IS NOT NULL
-     ),
-     sensor_points AS (
-       SELECT date_bin(INTERVAL '10 minutes', r.received_at, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS period_start
-       FROM session_floors sf
-       INNER JOIN iot_sensor_readings r
-         ON r.master_id = sf.master_id AND r.node_address = sf.node_address
-        AND r.received_at >= GREATEST(sf.assigned_at, $2::timestamptz)
-        AND r.received_at < LEAST(COALESCE(sf.end_at, CURRENT_TIMESTAMP), $3::timestamptz)
-        AND r.is_valid AND NOT r.retained
-       WHERE ($2::timestamptz IS NULL OR r.received_at >= $2)
-         AND ($3::timestamptz IS NULL OR r.received_at < $3)
-       GROUP BY period_start
-     )
-     SELECT COUNT(DISTINCT period_start)::int AS total
-     FROM sensor_points`,
-    values.slice(0, 3),
-  );
-  
-  return { 
-    records: sensorsResult.rows, 
-    total: countResult2.rows[0]?.total || 0 
-  };
+    ),
+  ]);
+  return { records: records.rows, total: count.rows[0].total };
 }
 
 async function findLatestSessionHistory(sessionId) {
-  // First try to get from cultivation_environment_history
-  const historyResult = await pool.query(
+  const result = await pool.query(
     `SELECT session_id, floor_id, period_start, period_end,
             growth_stage, temperature_avg, humidity_avg
      FROM cultivation_environment_history
@@ -225,63 +119,7 @@ async function findLatestSessionHistory(sessionId) {
      LIMIT 1`,
     [sessionId],
   );
-  
-  if (historyResult.rows.length > 0) {
-    return historyResult.rows[0];
-  }
-  
-  // Fallback: compute from sensor data
-  const sensorResult = await pool.query(
-    `WITH session_data AS (
-       SELECT s.session_id, s.start_at::timestamptz AS start_at,
-              s.end_at::timestamptz AS end_at,
-              MIN(st.assigned_at::timestamptz) AS assigned_at
-       FROM cultivation_sessions s
-       LEFT JOIN cultivation_session_trays st ON st.session_id = s.session_id
-       WHERE s.session_id = $1
-       GROUP BY s.session_id, s.start_at, s.end_at
-     ),
-     session_floors AS (
-       SELECT DISTINCT sd.session_id, sd.start_at, sd.end_at, sd.assigned_at,
-              f.floor_id, f.master_id, f.node_address
-       FROM session_data sd
-       LEFT JOIN cultivation_session_trays st ON st.session_id = sd.session_id
-       LEFT JOIN cultivation_trays t ON t.tray_id = st.tray_id
-       LEFT JOIN cultivation_floors f ON f.floor_id = t.floor_id
-       WHERE f.floor_id IS NOT NULL
-     ),
-     sensor_points AS (
-       SELECT sf.session_id, sf.floor_id,
-              date_bin(INTERVAL '10 minutes', r.received_at, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS period_start,
-              AVG(r.temperature) FILTER (WHERE r.temperature BETWEEN -40 AND 125) AS temperature_avg,
-              AVG(r.humidity) FILTER (WHERE r.humidity BETWEEN 0 AND 100) AS humidity_avg
-       FROM session_floors sf
-       INNER JOIN iot_sensor_readings r
-         ON r.master_id = sf.master_id AND r.node_address = sf.node_address
-        AND r.received_at >= sf.assigned_at
-        AND r.received_at < COALESCE(sf.end_at, CURRENT_TIMESTAMP)
-        AND r.is_valid AND NOT r.retained
-       GROUP BY sf.session_id, sf.floor_id, period_start
-     )
-     SELECT points.session_id, points.floor_id, points.period_start,
-            points.period_start + INTERVAL '10 minutes' AS period_end,
-            COALESCE((
-              SELECT cp.current_stage
-              FROM cultivation_progress cp
-              WHERE cp.session_id = points.session_id
-                AND cp.current_stage IS NOT NULL
-                AND cp.updated_at::timestamptz < points.period_start + INTERVAL '10 minutes'
-              ORDER BY cp.updated_at DESC, cp.progress_id DESC
-              LIMIT 1
-            ), 'UNKNOWN') AS growth_stage,
-            points.temperature_avg, points.humidity_avg
-     FROM sensor_points points
-     ORDER BY points.period_start DESC
-     LIMIT 1`,
-    [sessionId],
-  );
-  
-  return sensorResult.rows[0] || null;
+  return result.rows[0] || null;
 }
 
 async function findSessionReport(sessionId) {
@@ -303,25 +141,19 @@ async function findSessionReport(sessionId) {
       [sessionId],
     ),
     pool.query(
-      `WITH session_data AS (
+      `WITH session_floors AS (
          SELECT s.session_id, s.start_at::timestamptz AS start_at,
                 s.end_at::timestamptz AS end_at,
-                MIN(st.assigned_at::timestamptz) AS assigned_at
+                f.floor_id, f.master_id, f.node_address,
+                GREATEST(s.start_at::timestamptz, MIN(st.assigned_at::timestamptz)) AS assigned_at
          FROM cultivation_sessions s
-         LEFT JOIN cultivation_session_trays st ON st.session_id = s.session_id
+         INNER JOIN cultivation_session_trays st ON st.session_id = s.session_id
+         INNER JOIN cultivation_trays t ON t.tray_id = st.tray_id
+         INNER JOIN cultivation_floors f ON f.floor_id = t.floor_id
          WHERE s.session_id = $1
-         GROUP BY s.session_id, s.start_at, s.end_at
-       ),
-       session_floors AS (
-         SELECT DISTINCT sd.session_id, sd.start_at, sd.end_at, sd.assigned_at,
-                f.floor_id, f.master_id, f.node_address
-         FROM session_data sd
-         LEFT JOIN cultivation_session_trays st ON st.session_id = sd.session_id
-         LEFT JOIN cultivation_trays t ON t.tray_id = st.tray_id
-         LEFT JOIN cultivation_floors f ON f.floor_id = t.floor_id
-         WHERE f.floor_id IS NOT NULL
-       ),
-       sensor_points AS (
+         GROUP BY s.session_id, s.start_at, s.end_at,
+                  f.floor_id, f.master_id, f.node_address
+       ), sensor_points AS (
          SELECT sf.session_id, sf.floor_id,
                 date_bin(INTERVAL '10 minutes', r.received_at, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS period_start,
                 AVG(r.temperature) FILTER (WHERE r.temperature BETWEEN -40 AND 125) AS temperature_avg,
@@ -358,34 +190,12 @@ async function findSessionReport(sessionId) {
 
 async function findSessionDailyAverages(sessionId) {
   const result = await pool.query(
-    `WITH session_data AS (
-       SELECT s.session_id, s.start_at::timestamptz AS start_at,
-              s.end_at::timestamptz AS end_at,
-              MIN(st.assigned_at::timestamptz) AS assigned_at
-       FROM cultivation_sessions s
-       LEFT JOIN cultivation_session_trays st ON st.session_id = s.session_id
-       WHERE s.session_id = $1
-       GROUP BY s.session_id, s.start_at, s.end_at
-     ),
-     session_floors AS (
-       SELECT DISTINCT sd.session_id, sd.start_at, sd.end_at, sd.assigned_at,
-              f.floor_id, f.master_id, f.node_address
-       FROM session_data sd
-       LEFT JOIN cultivation_session_trays st ON st.session_id = sd.session_id
-       LEFT JOIN cultivation_trays t ON t.tray_id = st.tray_id
-       LEFT JOIN cultivation_floors f ON f.floor_id = t.floor_id
-       WHERE f.floor_id IS NOT NULL
-     ),
-     period_averages AS (
-       SELECT date_bin(INTERVAL '10 minutes', r.received_at, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS period_start,
-              AVG(r.temperature) FILTER (WHERE r.temperature BETWEEN -40 AND 125) AS temperature_avg,
-              AVG(r.humidity) FILTER (WHERE r.humidity BETWEEN 0 AND 100) AS humidity_avg
-       FROM session_floors sf
-       INNER JOIN iot_sensor_readings r
-         ON r.master_id = sf.master_id AND r.node_address = sf.node_address
-        AND r.received_at >= sf.assigned_at
-        AND r.received_at < COALESCE(sf.end_at, CURRENT_TIMESTAMP)
-        AND r.is_valid AND NOT r.retained
+    `WITH period_averages AS (
+       SELECT period_start,
+              AVG(temperature_avg) FILTER (WHERE temperature_avg IS NOT NULL) AS temperature_avg,
+              AVG(humidity_avg) FILTER (WHERE humidity_avg IS NOT NULL) AS humidity_avg
+       FROM cultivation_environment_history
+       WHERE session_id = $1
        GROUP BY period_start
      ),
      daily_averages AS (
