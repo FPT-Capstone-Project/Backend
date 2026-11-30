@@ -56,6 +56,7 @@ test('customer IoT history returns assigned-floor data and enforces session owne
       INSERT INTO cultivation_session_trays (session_id, tray_id, assigned_at, status)
         VALUES (1, 1, now() - interval '1 hour', 'ACTIVE'),
                (2, 2, now() - interval '1 hour', 'ACTIVE');
+      UPDATE cultivation_sessions SET end_at = now() - interval '2 hours' WHERE session_id = 1;
       INSERT INTO iot_sensor_readings
         (master_id, node_address, sensor_address, temperature, humidity, is_valid, received_at, retained)
         VALUES ((SELECT id FROM iot_masters WHERE master_identifier = 'customer-history-master'),

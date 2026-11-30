@@ -28,16 +28,17 @@ test('aggregates valid, non-retained IoT readings by session and floor for a 10-
       INSERT INTO order_items (order_id, mushroom_type_id, unit_price, total_price)
         VALUES (1, 1, 10, 10);
       INSERT INTO cultivation_rooms (room_code, room_name) VALUES ('ENV', 'Environment Room');
-      INSERT INTO iot_masters (master_identifier) VALUES ('env-master');
+      INSERT INTO iot_masters (master_identifier, cultivation_room_id) VALUES ('env-master', 1);
       INSERT INTO cultivation_floors
         (room_id, floor_number, floor_name, master_id, node_address, misting_ssr_channel)
         VALUES (1, 1, 'Environment Floor', 1, 1, 1);
       INSERT INTO cultivation_trays (room_id, tray_code, floor_id, status)
         VALUES (1, 'ENV-TRAY', 1, 'OCCUPIED');
-      INSERT INTO cultivation_sessions (mushroom_type_id, start_at, order_item_id, status)
-        VALUES (1, '2026-01-01 09:00:00', 1, 'CULTIVATING');
+      -- A legacy end time can precede the current active tray assignment.
+      INSERT INTO cultivation_sessions (mushroom_type_id, start_at, end_at, order_item_id, status)
+        VALUES (1, '2026-01-01 09:00:00', '2026-01-01 09:15:00', 1, 'CULTIVATING');
       INSERT INTO cultivation_session_trays (session_id, tray_id, assigned_at)
-        VALUES (1, 1, '2026-01-01 09:00:00');
+        VALUES (1, 1, '2026-01-01 09:20:00');
       INSERT INTO cultivation_progress (session_id, current_stage, updated_at)
         VALUES (1, 'PINNING', '2026-01-01 09:30:00');
       INSERT INTO iot_sensor_readings

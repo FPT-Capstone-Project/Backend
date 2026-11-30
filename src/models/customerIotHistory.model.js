@@ -1,7 +1,10 @@
 const pool = require('../config/db');
 
 const sessionFloors = `
-  SELECT s.session_id, s.start_at, s.end_at,
+  SELECT s.session_id, s.start_at,
+         CASE WHEN s.status = 'CULTIVATING'
+                   AND BOOL_OR(st.status = 'ACTIVE' AND t.status = 'OCCUPIED')
+              THEN NULL ELSE s.end_at END AS end_at,
          f.floor_id, f.floor_name, f.master_id, f.node_address,
          f.misting_ssr_channel, m.light_ssr_channel,
          MIN(st.assigned_at) AS assigned_at

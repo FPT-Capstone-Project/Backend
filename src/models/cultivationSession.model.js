@@ -447,7 +447,7 @@ async function assignTraysForAdmin(sessionId, data) {
 
     const started = await client.query(
       `UPDATE cultivation_sessions
-       SET status = 'CULTIVATING', start_at = CURRENT_TIMESTAMP,
+       SET status = 'CULTIVATING', start_at = CURRENT_TIMESTAMP, end_at = NULL,
            harvest_date = CURRENT_DATE + duration_days, harvest_status = 'NOT_READY'
        WHERE session_id = $1
        RETURNING status, start_at, harvest_date, harvest_status`,

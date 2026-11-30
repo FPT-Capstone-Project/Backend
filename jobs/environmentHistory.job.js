@@ -11,7 +11,7 @@ function createJob(repository = pool, logger = console, now = () => new Date()) 
   let pending;
   let stopping = false;
 
-  async function run() {
+  function run() {
     if (pending) return pending;
     pending = runExclusive()
       .catch((error) => {
