@@ -147,6 +147,33 @@ test('customer IoT history returns assigned-floor data and enforces session owne
     assert.equal((await request(`${base}/sensors/latest`, 4)).status, 404);
     assert.equal((await request(`${base}/sensors?pageSize=101`, 3)).status, 400);
     assert.equal((await request(`${base}/sensors`, 1)).status, 200);
+
+    // Released tray / completed session keeps device history bounded to [GREATEST(start_at, assigned_at), end_at].
+    await db.exec(`
+      INSERT INTO cultivation_sessions (session_id, mushroom_type_id, start_at, end_at, order_item_id, status)
+        VALUES (3, 1, now() - interval '2 days', now() - interval '10 minutes', 1, 'COMPLETED');
+      INSERT INTO cultivation_session_trays (session_id, tray_id, assigned_at, status)
+        VALUES (3, 1, now() - interval '1 day', 'RELEASED');
+      INSERT INTO iot_device_commands
+        (id, master_id, channel, action, status, requested_by, requested_at, expires_at, published_at, completed_at)
+        VALUES ('22222222-2222-4222-8222-222222222222',
+                (SELECT id FROM iot_masters WHERE master_identifier = 'customer-history-master'),
+                1, 'ON', 'PUBLISHED', NULL,
+                now() - interval '36 hours', now() - interval '35 hours',
+                now() - interval '36 hours', now() - interval '36 hours'),
+               ('33333333-3333-4333-8333-333333333333',
+                (SELECT id FROM iot_masters WHERE master_identifier = 'customer-history-master'),
+                1, 'OFF', 'PUBLISHED', 1,
+                now() - interval '2 hours', now() - interval '1 hour',
+                now() - interval '2 hours', now() - interval '2 hours');
+    `);
+    const releasedHistory = await request('/api/customer/sessions/3/iot-history?page=1&pageSize=100', 3);
+    assert.equal(releasedHistory.status, 200);
+    assert.deepEqual(
+      releasedHistory.body.data.deviceEvents.map((event) => event.commandId),
+      ['33333333-3333-4333-8333-333333333333'],
+    );
+    assert.equal(releasedHistory.body.data.deviceEvents[0].controlMode, 'MANUAL');
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     if (previousDb) require.cache[dbPath] = previousDb;
