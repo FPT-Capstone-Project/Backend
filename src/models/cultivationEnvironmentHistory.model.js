@@ -2,7 +2,7 @@ const pool = require('../config/db');
 
 const aggregatePeriodSql = `
   WITH session_floors AS (
-    SELECT s.session_id, s.start_at, s.end_at,
+    SELECT s.session_id, s.start_at,
            MIN(st.assigned_at) AS assigned_at,
            f.floor_id, f.master_id, f.node_address
     FROM public.cultivation_sessions s
@@ -14,8 +14,7 @@ const aggregatePeriodSql = `
       ON f.floor_id = t.floor_id AND f.status = 'ACTIVE'
     WHERE s.status = 'CULTIVATING'
       AND s.start_at::timestamptz < $2::timestamptz
-      AND (s.end_at IS NULL OR s.end_at::timestamptz > $1::timestamptz)
-    GROUP BY s.session_id, s.start_at, s.end_at,
+    GROUP BY s.session_id, s.start_at,
              f.floor_id, f.master_id, f.node_address
   ),
   sensor_averages AS (
@@ -35,10 +34,7 @@ const aggregatePeriodSql = `
        sf.start_at::timestamptz,
        sf.assigned_at::timestamptz
      )
-     AND r.received_at < LEAST(
-       $2::timestamptz,
-       COALESCE(sf.end_at::timestamptz, $2::timestamptz)
-     )
+     AND r.received_at < $2::timestamptz
     WHERE r.is_valid AND NOT r.retained
     GROUP BY sf.session_id, sf.floor_id, r.sensor_address
   ),
