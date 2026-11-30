@@ -142,8 +142,8 @@ async function findSessionHistory(sessionId, { from, to, limit, offset }) {
        FROM session_floors sf
        INNER JOIN iot_sensor_readings r
          ON r.master_id = sf.master_id AND r.node_address = sf.node_address
-        AND r.received_at >= sf.assigned_at
-        AND r.received_at < COALESCE(sf.end_at, CURRENT_TIMESTAMP)
+        AND r.received_at >= GREATEST(sf.assigned_at, $2::timestamptz)
+        AND r.received_at < LEAST(COALESCE(sf.end_at, CURRENT_TIMESTAMP), $3::timestamptz)
         AND r.is_valid AND NOT r.retained
        WHERE ($2::timestamptz IS NULL OR r.received_at >= $2)
          AND ($3::timestamptz IS NULL OR r.received_at < $3)
@@ -196,8 +196,8 @@ async function findSessionHistory(sessionId, { from, to, limit, offset }) {
        FROM session_floors sf
        INNER JOIN iot_sensor_readings r
          ON r.master_id = sf.master_id AND r.node_address = sf.node_address
-        AND r.received_at >= sf.assigned_at
-        AND r.received_at < COALESCE(sf.end_at, CURRENT_TIMESTAMP)
+        AND r.received_at >= GREATEST(sf.assigned_at, $2::timestamptz)
+        AND r.received_at < LEAST(COALESCE(sf.end_at, CURRENT_TIMESTAMP), $3::timestamptz)
         AND r.is_valid AND NOT r.retained
        WHERE ($2::timestamptz IS NULL OR r.received_at >= $2)
          AND ($3::timestamptz IS NULL OR r.received_at < $3)
