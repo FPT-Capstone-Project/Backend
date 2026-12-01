@@ -91,6 +91,7 @@ test('logs safe response metadata when Imou snapshot download fails', async (t) 
     (error) => {
       assert.equal(error.statusCode, 502);
       assert.equal(error.message, 'Imou snapshot download failed (HTTP 404)');
+      assert.equal(error.ossCode, 'NoSuchKey');
       return true;
     },
   );
