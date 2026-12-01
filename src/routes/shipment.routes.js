@@ -84,8 +84,8 @@ router.get(
  * /api/shipments/{id}/details:
  *   patch:
  *     tags: [Shipments]
- *     summary: Update shipment details without changing its status
- *     description: Admins and Farm Operators may update carrier, tracking code, shipping fee, and handoff time. Delivery time may be changed after delivery.
+ *     summary: Save shipping details and dispatch a pending cultivation delivery
+ *     description: Admins and Farm Operators dispatch a cultivation DELIVERY shipment by submitting its details while PENDING. The backend sets SHIPPED and records the handoff time. For other orders, this endpoint updates details without changing status.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path
@@ -97,21 +97,30 @@ router.get(
  *       content:
  *         application/json:
  *           schema:
- *             type: object
- *             required: [carrier, trackingCode, shippingFee, shippedAt]
- *             properties:
- *               carrier: { type: string, maxLength: 100, nullable: true }
- *               trackingCode: { type: string, maxLength: 150, nullable: true }
- *               shippingFee: { type: number, minimum: 0, maximum: 9999999999.99 }
- *               shippedAt: { type: string, format: date-time, nullable: true }
- *               deliveredAt: { type: string, format: date-time, nullable: true }
+ *             anyOf:
+ *               - title: Cultivation delivery
+ *                 type: object
+ *                 required: [carrier, shippingFee]
+ *                 properties:
+ *                   carrier: { type: string, minLength: 1, maxLength: 100 }
+ *                   trackingCode: { type: string, maxLength: 150 }
+ *                   shippingFee: { type: number, minimum: 0, maximum: 9999999999.99 }
+ *               - title: Other shipments
+ *                 type: object
+ *                 required: [carrier, trackingCode, shippingFee, shippedAt]
+ *                 properties:
+ *                   carrier: { type: string, maxLength: 100, nullable: true }
+ *                   trackingCode: { type: string, maxLength: 150, nullable: true }
+ *                   shippingFee: { type: number, minimum: 0, maximum: 9999999999.99 }
+ *                   shippedAt: { type: string, format: date-time, nullable: true }
+ *                   deliveredAt: { type: string, format: date-time, nullable: true }
  *     responses:
- *       200: { description: Shipment details updated without changing status }
+ *       200: { description: Shipment details saved with SHIPPED status for cultivation delivery }
  *       400: { description: Invalid shipment details or timestamp order }
  *       401: { description: Missing or invalid JWT token }
  *       403: { description: Admin or Farm Operator role required }
  *       404: { description: Shipment not found }
- *       409: { description: Delivery time cannot be changed before delivery }
+ *       409: { description: Shipment is ineligible for dispatch or the timestamp update conflicts with its status }
  */
 router.patch('/:id/details', adminOrFarmOperator, shipmentController.updateDetails);
 
@@ -121,7 +130,7 @@ router.patch('/:id/details', adminOrFarmOperator, shipmentController.updateDetai
  *   patch:
  *     tags: [Shipments]
  *     summary: Update a shipment status for Admin and Farm Operators
- *     description: Harvest shipments wait in PENDING for customer confirmation. SHIPPED and IN_TRANSIT are available for non-harvest shipments.
+ *     description: Cultivation deliveries become SHIPPED through the details endpoint and DELIVERED through customer confirmation. Staff can use this endpoint for supported cancellation or return transitions.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path
@@ -143,6 +152,7 @@ router.patch('/:id/details', adminOrFarmOperator, shipmentController.updateDetai
  *       401: { description: Missing or invalid JWT token }
  *       403: { description: Admin or Farm Operator role required }
  *       404: { description: Shipment not found }
+ *       409: { description: Status transition is unavailable for this cultivation shipment }
  */
 router.patch('/:id/status', adminOrFarmOperator, shipmentController.updateStatus);
 
@@ -152,7 +162,7 @@ router.patch('/:id/status', adminOrFarmOperator, shipmentController.updateStatus
  *   patch:
  *     tags: [Shipments]
  *     summary: Confirm receipt of an owned shipment and complete harvest handover
- *     description: Confirms a PENDING harvest shipment. Repeating an already completed confirmation returns the existing receipt.
+ *     description: Confirms a SHIPPED cultivation DELIVERY. The transaction records delivery, completes the harvest request and session, releases assigned trays for sanitation, and applies the existing order completion rules. A repeated confirmation returns 409.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path

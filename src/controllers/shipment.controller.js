@@ -29,6 +29,7 @@ async function updateDetails(req, res) {
   const shipment = await shipmentService.updateShipmentDetails(
     req.params.id,
     req.body || {},
+    req.user,
   );
   res.json({ message: 'Shipment details updated successfully', data: shipment });
 }

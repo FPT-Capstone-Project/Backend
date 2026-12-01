@@ -5,7 +5,7 @@ const { PGlite } = require('@electric-sql/pglite');
 async function setupDatabase() {
   const db = new PGlite();
   await db.exec(`
-    CREATE TABLE notifications (user_id INTEGER, notification_type TEXT, title TEXT, message TEXT, reference_type TEXT, reference_id INTEGER);
+    CREATE TABLE notifications (user_id INTEGER, notification_type TEXT, title TEXT, message TEXT, reference_type TEXT, reference_id INTEGER, created_by INTEGER);
     CREATE TABLE users (user_id INTEGER PRIMARY KEY, full_name TEXT NOT NULL);
     CREATE TABLE orders (
       order_id SERIAL PRIMARY KEY,

@@ -150,12 +150,14 @@ function loadModels(db) {
   delete require.cache[dbPath];
   delete require.cache[harvestPath];
   delete require.cache[require.resolve('../src/models/shipment.model')];
+  delete require.cache[require.resolve('../src/services/shipment.service')];
   delete require.cache[requestPath];
   delete require.cache[harvestServicePath];
   delete require.cache[require.resolve('../src/services/harvestRequest.service')];
   require.cache[dbPath] = { exports: pool };
   return {
     shipment: require('../src/models/shipment.model'),
+    shipmentService: require('../src/services/shipment.service'),
     harvest: require('../src/models/harvest.model'),
     harvestRequest: require('../src/models/harvestRequest.model'),
     harvestRequestService: require('../src/services/harvestRequest.service'),
@@ -507,10 +509,26 @@ test('combined harvest enforces readiness, request, weights and incident checks 
   } finally { await db.close(); }
 });
 
-test('delivery shipment creation and customer receipt roll back on failure and are idempotent', async () => {
+test('delivery dispatch and receipt are atomic and end in the same state as pickup', async () => {
   const db = await setupDatabase();
   try {
-    const { harvest, harvestRequest, harvestService, shipment } = loadModels(db);
+    const { harvest, harvestRequest, harvestService, shipmentService, shipment } = loadModels(db);
+    await db.exec(`
+      INSERT INTO cultivation_trays (tray_id, status) VALUES (2, 'OCCUPIED'), (3, 'OCCUPIED'), (4, 'OCCUPIED');
+      INSERT INTO cultivation_session_trays (session_tray_id, session_id, tray_id, status)
+      VALUES (2, 1, 2, 'ACTIVE'), (3, 2, 3, 'ACTIVE'), (4, 2, 4, 'ACTIVE');
+    `);
+    const workflowState = async (sessionId) => (await db.query(`
+      SELECT hr.status AS request_status, s.status AS session_status, s.harvest_status,
+             o.status AS order_status, st.status AS assignment_status, t.status AS tray_status
+      FROM cultivation_sessions s JOIN orders o USING (order_id)
+      JOIN harvest_requests hr USING (session_id) JOIN cultivation_session_trays st USING (session_id)
+      JOIN cultivation_trays t USING (tray_id)
+      WHERE s.session_id = $1 ORDER BY t.tray_id`, [sessionId])).rows;
+    const notificationCounts = async () => (await db.query(`
+      SELECT notification_type, count(*)::int AS total FROM notifications
+      WHERE notification_type IN ('SHIPMENT_UPDATE', 'CULTIVATION_COMPLETED')
+      GROUP BY notification_type ORDER BY notification_type`)).rows;
     const request = await harvestRequest.create(1, delivery, customer);
     assert.equal((await db.query('SELECT * FROM shipments')).rows.length, 0);
     const started = await harvestService.createHarvest({ sessionId: 1, ...weights }, 1);
@@ -527,42 +545,83 @@ test('delivery shipment creation and customer receipt roll back on failure and a
     assert.equal(orderId, 1);
     assert.equal(requestId, request.harvest_request_id);
     assert.equal(status, 'PENDING');
-    const before = await harvest.findById(started.harvest_id);
-    assert.equal(before.cultivation_status, 'HARVESTING');
-    assert.equal(before.harvest_request_status, 'PENDING');
+    assert.equal(shipments[0].address, delivery.deliveryAddress);
+    assert.equal(shipments[0].recipient_name, 'Customer');
+    assert.equal(shipments[0].recipient_phone, '0900000003');
+    const waiting = {
+      request_status: 'PENDING', session_status: 'HARVESTING', harvest_status: 'HARVEST_READY',
+      order_status: 'PROCESSING', assignment_status: 'ACTIVE', tray_status: 'OCCUPIED',
+    };
+    assert.deepEqual(await workflowState(1), [waiting, waiting]);
     await assert.rejects(harvestRequest.complete(requestId, operator), { statusCode: 409 });
     await assert.rejects(shipment.updateStatus(id, 'DELIVERED', operator), { statusCode: 403 });
     for (const status of ['SHIPPED', 'IN_TRANSIT']) {
       await assert.rejects(shipment.updateStatus(id, status, operator), { statusCode: 409 });
     }
     await assert.rejects(shipment.confirmReceived(id, { user_id: 99, role_id: 3 }), { statusCode: 404 });
+    await assert.rejects(shipment.confirmReceived(id, customer), { statusCode: 409 });
+    const dispatch = (details) => shipmentService.updateShipmentDetails(id, details, operator);
+    for (const details of [
+      { shippingFee: 30000 },
+      { carrier: ' ', shippingFee: 30000 },
+      { carrier: 'GHN' },
+      ...[-1, null, '', '30000', 'invalid', NaN, Infinity].map((shippingFee) => ({ carrier: 'GHN', shippingFee })),
+    ]) {
+      await assert.rejects(dispatch(details), { statusCode: 400 });
+    }
+    assert.deepEqual((await db.query('SELECT * FROM shipments')).rows, shipments);
+    assert.deepEqual(await notificationCounts(), []);
+
+    const beforeDispatch = Date.now();
+    const shipped = await dispatch({ carrier: ' GHN ', shippingFee: 0 });
+    assert.equal(shipped.status, 'SHIPPED');
+    assert.equal(shipped.carrier, 'GHN');
+    assert.equal(Number(shipped.shipping_fee), 0);
+    assert.equal(shipped.tracking_code, null);
+    assert.ok(shipped.shipped_at.getTime() >= beforeDispatch);
+    assert.equal(shipped.delivered_at, null);
+    await assert.rejects(dispatch({ carrier: 'Other', shippingFee: 1, trackingCode: 'RETRY' }), { statusCode: 409 });
+    await assert.rejects(shipment.updateStatus(id, 'SHIPPED', operator), { statusCode: 409 });
+    assert.deepEqual((await db.query('SELECT * FROM shipments')).rows, [shipped]);
+    assert.deepEqual(await workflowState(1), [waiting, waiting]);
+    const shippedNotifications = [{ notification_type: 'SHIPMENT_UPDATE', total: 1 }];
+    assert.deepEqual(await notificationCounts(), shippedNotifications);
+    await assert.rejects(shipment.confirmReceived(id, { user_id: 99, role_id: 3 }), { statusCode: 404 });
     await db.exec("ALTER TABLE cultivation_trays ADD CHECK (status <> 'MAINTENANCE')");
     await assert.rejects(shipment.confirmReceived(id, customer), { code: '23514' });
-    const pending = (await db.query('SELECT status, delivered_at FROM shipments')).rows[0];
-    assert.deepEqual(pending, { status: 'PENDING', delivered_at: null });
-    const rolledBack = await harvest.findById(started.harvest_id);
-    assert.equal(rolledBack.harvest_request_status, 'PENDING');
-    assert.equal(rolledBack.cultivation_status, 'HARVESTING');
+    assert.deepEqual((await db.query('SELECT * FROM shipments')).rows, [shipped]);
+    assert.deepEqual(await workflowState(1), [waiting, waiting]);
+    assert.deepEqual(await notificationCounts(), shippedNotifications);
     await db.exec('ALTER TABLE cultivation_trays DROP CONSTRAINT cultivation_trays_status_check');
-    const first = await shipment.confirmReceived(id, customer);
-    const second = await shipment.confirmReceived(id, customer);
-    assert.equal(first.status, 'DELIVERED');
-    assert.ok(first.delivered_at);
-    assert.equal(first.shipped_at, null);
-    assert.deepEqual(first, second);
-    const after = await harvest.findById(started.harvest_id);
-    assert.equal(after.harvest_request_status, 'COMPLETED');
-    assert.equal(after.confirmed_by, 3);
-    assert.equal(after.cultivation_status, 'COMPLETED');
-    assert.equal((await db.query('SELECT status FROM cultivation_trays')).rows[0].status, 'MAINTENANCE');
-    assert.equal((await db.query("SELECT * FROM notifications WHERE notification_type = 'CULTIVATION_COMPLETED'")).rows.length, 1);
+    const received = await shipment.confirmReceived(id, customer);
+    assert.equal(received.status, 'DELIVERED');
+    assert.ok(received.delivered_at >= shipped.shipped_at);
+    assert.deepEqual(received.shipped_at, shipped.shipped_at);
+    await assert.rejects(shipment.confirmReceived(id, customer), { statusCode: 409 });
+    assert.deepEqual((await db.query('SELECT * FROM shipments')).rows, [received]);
+    assert.equal((await harvest.findById(started.harvest_id)).confirmed_by, 3);
+    assert.deepEqual(await notificationCounts(), [
+      { notification_type: 'CULTIVATION_COMPLETED', total: 1 },
+      { notification_type: 'SHIPMENT_UPDATE', total: 2 },
+    ]);
+
+    await harvestRequest.create(2, { harvestMethod: 'PICKUP', scheduledAt: nextPickup() }, customer);
+    const pickup = await harvestService.createHarvest({ sessionId: 2, ...weights }, 1);
+    await harvest.complete(pickup.harvest_id, 1);
+    const completed = {
+      request_status: 'COMPLETED', session_status: 'COMPLETED', harvest_status: 'NOT_READY',
+      order_status: 'COMPLETED', assignment_status: 'RELEASED', tray_status: 'MAINTENANCE',
+    };
+    assert.deepEqual(await workflowState(2), [completed, completed]);
+    assert.deepEqual(await workflowState(1), await workflowState(2));
+    assert.deepEqual((await db.query('SELECT * FROM shipments')).rows, [received]);
   } finally { await db.close(); }
 });
 
-test('only pending shipments can be confirmed and migration preserves legacy handoff history', async () => {
+test('legacy pending shipments can be dispatched and cancelled or returned shipments cannot be confirmed', async () => {
   const db = await setupDatabase();
   try {
-    const { harvest, harvestRequest, harvestService, shipment } = loadModels(db);
+    const { harvest, harvestRequest, harvestService, shipmentService, shipment } = loadModels(db);
     for (const [sessionId, failure] of [[1, 'CANCELLED'], [2, 'RETURNED']]) {
       await harvestRequest.create(sessionId, delivery, customer);
       const started = await harvestService.createHarvest({ sessionId, ...weights }, 1);
@@ -571,11 +630,18 @@ test('only pending shipments can be confirmed and migration preserves legacy han
       const legacyStatus = sessionId === 1 ? 'SHIPPED' : 'IN_TRANSIT';
       const handoff = '2026-11-01T08:00:00.000Z';
       await db.query('UPDATE shipments SET status = $2, shipped_at = $3 WHERE shipment_id = $1', [id, legacyStatus, handoff]);
-      await assert.rejects(shipment.confirmReceived(id, customer), { statusCode: 409 });
       await db.exec(pendingDeliveryMigration);
       const { rows: [migrated] } = await db.query('SELECT status, shipped_at FROM shipments WHERE shipment_id = $1', [id]);
       assert.equal(migrated.status, 'PENDING');
       assert.equal(migrated.shipped_at.toISOString(), handoff);
+      await assert.rejects(shipment.confirmReceived(id, customer), { statusCode: 409 });
+      const dispatched = await shipmentService.updateShipmentDetails(id, {
+        carrier: 'GHN', shippingFee: 30000, trackingCode: ' TRACK-1 ', shippedAt: handoff, deliveredAt: handoff,
+      }, operator);
+      assert.equal(dispatched.status, 'SHIPPED');
+      assert.equal(dispatched.tracking_code, 'TRACK-1');
+      assert.ok(dispatched.shipped_at > migrated.shipped_at);
+      assert.equal(dispatched.delivered_at, null);
       await shipment.updateStatus(id, failure, operator);
       await assert.rejects(shipment.confirmReceived(id, customer), { statusCode: 409 });
       const waiting = await harvest.findById(started.harvest_id);

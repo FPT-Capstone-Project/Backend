@@ -34,11 +34,6 @@ test('cultivation tray growth APIs work against the repository schema', async (t
     await db.exec(fs.readFileSync(`migrations/${file}`, 'utf8'));
   }
   await db.exec(`
-    ALTER TABLE cultivation_sessions
-      ADD COLUMN harvest_ready_at TIMESTAMPTZ,
-      ADD COLUMN harvest_ready_by INTEGER;
-  `);
-  await db.exec(`
     INSERT INTO roles (role_id, role_name) VALUES (1, 'Admin'), (2, 'Farm Operator'), (3, 'Customer');
     INSERT INTO users (user_id, role_id, email, password_hash, full_name)
       VALUES (1, 1, 'admin@example.test', 'hash', 'Admin'),
@@ -276,6 +271,8 @@ test('cultivation tray growth APIs work against the repository schema', async (t
     assert.deepEqual(await readReadiness(), {
       status: 'CULTIVATING', harvest_status: 'NOT_READY', harvest_ready_at: null, harvest_ready_by: null,
     });
+  });
+
   await t.test('sets harvest readiness automatically after all mature trays pass the existing safety checks', async () => {
     await db.query('UPDATE order_items SET quantity = 2 WHERE order_item_id = 1');
     const firstTrayMature = await update('first', 'MATURATION');

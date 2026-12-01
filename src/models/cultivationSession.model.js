@@ -689,15 +689,15 @@ async function hasBlockingHarvestIssues(client, sessionId) {
   return issues.rows.length > 0;
 }
 
-async function notifyHarvestReady(client, sessionId) {
+async function notifyHarvestReady(client, sessionId, createdBy = null) {
   await client.query(
-    `INSERT INTO notifications (user_id, notification_type, title, message, reference_type, reference_id)
+    `INSERT INTO notifications (user_id, notification_type, title, message, reference_type, reference_id, created_by)
      SELECT o.user_id, 'OPERATOR_MESSAGE', 'Mushrooms ready for harvest',
-            'Please choose pickup at the farm or external delivery.', 'CULTIVATION_SESSION', s.session_id
+            'Please choose pickup at the farm or external delivery.', 'CULTIVATION_SESSION', s.session_id, $2
      FROM cultivation_sessions s
      JOIN order_items oi ON oi.order_item_id = s.order_item_id
      JOIN orders o ON o.order_id = oi.order_id
-     WHERE s.session_id = $1`, [sessionId],
+     WHERE s.session_id = $1`, [sessionId, createdBy],
   );
 }
 
@@ -1000,7 +1000,7 @@ async function saveDailyTrayGrowth(client, sessionTrayId, data, inspectedBy) {
   );
 }
 
-async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspectedBy) {
+async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspectedBy, readinessNotificationAuthor = null) {
   const { trays, synchronization, session_stage: previousStage } = await findTrayGrowthStatusForAdmin(sessionId, client);
   const { growth_status: growthStatus } = trays.find((tray) => tray.session_tray_id === sessionTrayId);
   const stageChanged = synchronization.is_synchronized && growthStatus !== previousStage;
@@ -1028,6 +1028,7 @@ async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspected
   }
 
 
+  let harvestStatus;
   if (synchronization.is_synchronized && growthStatus === 'MATURATION'
     && trays.every((tray) => tray.tray_status === 'OCCUPIED')) {
     const eligible = await client.query(
@@ -1039,20 +1040,22 @@ async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspected
       const ready = await client.query(
         `UPDATE cultivation_sessions
          SET harvest_status = 'HARVEST_READY', harvest_ready_at = statement_timestamp(), harvest_ready_by = $2
-         WHERE session_id = $1 AND harvest_status <> 'HARVEST_READY' RETURNING session_id`,
+         WHERE session_id = $1 AND harvest_status <> 'HARVEST_READY' RETURNING harvest_status`,
         [sessionId, inspectedBy],
       );
-      if (ready.rows.length) await notifyHarvestReady(client, sessionId);
+      harvestStatus = ready.rows[0]?.harvest_status;
+      if (harvestStatus) await notifyHarvestReady(client, sessionId, readinessNotificationAuthor);
     }
   } else if (growthStatus !== 'MATURATION') {
-    await client.query(
+    const reset = await client.query(
       `UPDATE cultivation_sessions SET harvest_status = 'NOT_READY', harvest_ready_at = NULL, harvest_ready_by = NULL
-       WHERE session_id = $1 AND harvest_status = 'HARVEST_READY'`,
+       WHERE session_id = $1 AND harvest_status = 'HARVEST_READY' RETURNING harvest_status`,
       [sessionId],
     );
+    harvestStatus = reset.rows[0]?.harvest_status;
   }
 
-  return { trays, synchronization, previousStage, stageChanged, growthStatus };
+  return { trays, synchronization, previousStage, stageChanged, growthStatus, harvestStatus };
 }
 
 async function updateTrayGrowthFromQrForAdmin(qrToken, data, inspectedBy) {
@@ -1086,69 +1089,10 @@ async function updateTrayGrowthFromQrForAdmin(qrToken, data, inspectedBy) {
 
     const { session_id: sessionId, session_tray_id: sessionTrayId } = assignment;
     await saveDailyTrayGrowth(client, sessionTrayId, data, inspectedBy);
-    const { trays, synchronization, previousStage, stageChanged, growthStatus } =
-      await synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspectedBy);
-
-    let harvestReady = assignment.harvest_status === 'HARVEST_READY';
-    let harvestReadyChanged = false;
-    if (synchronization.is_synchronized && growthStatus === 'MATURATION') {
-      const session = await lockSession(client, sessionId);
-      const assignments = await client.query(
-        `SELECT st.session_tray_id, t.status AS tray_status
-         FROM cultivation_session_trays st
-         INNER JOIN cultivation_trays t ON t.tray_id = st.tray_id
-         WHERE st.session_id = $1 AND st.status = 'ACTIVE'
-         FOR UPDATE OF st, t`,
-        [sessionId],
-      );
-      const latest = await lockLatestProgress(client, sessionId);
-      const allRequiredTraysReady = session
-        && Number(session.tray_quantity) >= 1
-        && assignments.rows.length === Number(session.tray_quantity)
-        && assignments.rows.every((item) => item.tray_status === 'OCCUPIED');
-      const validGrowthCondition = latest
-        && latest.current_stage === 'MATURATION'
-        && typeof latest.condition === 'string'
-        && latest.condition.trim().length > 0;
-      const issues = allRequiredTraysReady && validGrowthCondition
-        ? await client.query(
-          `SELECT ci.issue_id
-           FROM cultivation_issues ci
-           INNER JOIN cultivation_session_trays st ON st.session_tray_id = ci.session_tray_id
-           WHERE st.session_id = $1 AND ci.status NOT IN ('RESOLVED', 'CANCELLED')
-             AND (ci.issue_type IN ('DISEASE', 'CONTAMINATION', 'QUALITY_FAILURE', 'DAMAGE')
-               OR ci.severity = 'HIGH')
-           FOR UPDATE OF ci`,
-          [sessionId],
-        )
-        : { rows: [] };
-      if (allRequiredTraysReady && validGrowthCondition && issues.rows.length === 0) {
-        const updatedSession = await client.query(
-          `UPDATE cultivation_sessions
-           SET harvest_status = 'HARVEST_READY',
-               harvest_ready_at = COALESCE(harvest_ready_at, CURRENT_TIMESTAMP),
-               harvest_ready_by = COALESCE(harvest_ready_by, $2)
-           WHERE session_id = $1 AND status = 'CULTIVATING'
-           RETURNING harvest_status`,
-          [sessionId, inspectedBy],
-        );
-        if (updatedSession.rows[0]) {
-          harvestReady = true;
-          if (assignment.harvest_status !== 'HARVEST_READY') {
-            harvestReadyChanged = true;
-            await client.query(
-              `INSERT INTO notifications (
-                 user_id, notification_type, title, message, created_by, reference_type, reference_id
-               )
-               VALUES ($1, 'OPERATOR_MESSAGE', 'Mushrooms ready for harvest',
-                 'Please choose pickup at the farm or external delivery.', $2,
-                 'CULTIVATION_SESSION', $3)`,
-              [session.user_id, inspectedBy, sessionId],
-            );
-          }
-        }
-      }
-    }
+    const { trays, synchronization, previousStage, stageChanged, growthStatus, harvestStatus } =
+      await synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspectedBy, inspectedBy);
+    const currentHarvestStatus = harvestStatus ?? assignment.harvest_status;
+    const harvestReadyChanged = currentHarvestStatus !== assignment.harvest_status;
 
     await client.query('COMMIT');
     return {
@@ -1158,8 +1102,8 @@ async function updateTrayGrowthFromQrForAdmin(qrToken, data, inspectedBy) {
         session_id: sessionId,
         ...tray,
         growth_status: growthStatus,
-        harvest_status: harvestReady ? 'HARVEST_READY' : assignment.harvest_status,
-        harvest_ready: harvestReady,
+        harvest_status: currentHarvestStatus,
+        harvest_ready: currentHarvestStatus === 'HARVEST_READY',
         harvest_ready_changed: harvestReadyChanged,
         synchronization: {
           ...synchronization,
