@@ -166,12 +166,16 @@ async function uploadRemoteImage(imageUrl, folder) {
   }
 
   if (!response.ok) {
+    let rawResponseBody = '';
     let responseBody = '';
     try {
-      responseBody = sanitizeResponseBody(await readResponseBodySnippet(response));
+      rawResponseBody = await readResponseBodySnippet(response);
+      responseBody = sanitizeResponseBody(rawResponseBody);
     } catch (error) {
       responseBody = `[unable to read response body: ${getSafeErrorDetail(error)}]`;
     }
+    const ossCodeMatch = rawResponseBody.match(/<Code>\s*([^<]+?)\s*<\/Code>/i);
+    const ossCode = ossCodeMatch ? ossCodeMatch[1] : null;
     console.error('Imou snapshot download failed:', {
       hostname: url.hostname,
       status: response.status,
@@ -183,7 +187,12 @@ async function uploadRemoteImage(imageUrl, folder) {
       ossRequestId: response.headers.get('x-oss-request-id'),
       ossErrorCode: response.headers.get('x-oss-ec'),
     });
-    throw new AppError(`Imou snapshot download failed (HTTP ${response.status})`, 502);
+    const error = new AppError(
+      `Imou snapshot download failed (HTTP ${response.status})`,
+      502,
+    );
+    if (ossCode) error.ossCode = ossCode;
+    throw error;
   }
   if (!(response.headers.get('content-type') || '').toLowerCase().startsWith('image/')) {
     throw new AppError('Imou cloud returned a non-image snapshot', 502);

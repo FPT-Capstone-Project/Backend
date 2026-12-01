@@ -4,6 +4,8 @@ const cloudinaryService = require('./cloudinary.service');
 const AppError = require('../utils/app-error');
 
 const VALID_STATUSES = ['ACTIVE', 'INACTIVE', 'OFFLINE'];
+const SNAPSHOT_MAX_ATTEMPTS = 2;
+const SNAPSHOT_RETRY_DELAY_MS = 1500;
 
 function parseId(value, fieldName) {
   const parsed = Number(value);
@@ -192,18 +194,35 @@ async function captureSnapshot(cameraId, channelId = '0') {
   if (camera.status !== 'ACTIVE') throw new AppError('Camera is not active', 409);
   if (!camera.camera_code) throw new AppError('Camera has no Imou device ID configured', 409);
 
-  const snapshot = await imouService.captureSnapshot(camera.camera_code, channelId);
-  const snapshotUrl = await cloudinaryService.uploadRemoteImage(
-    snapshot.url,
-    'camera-snapshots',
-  );
-  return {
-    cameraId: camera.camera_id,
-    cameraName: camera.camera_name,
-    channelId,
-    snapshotUrl,
-    capturedAt: new Date().toISOString(),
-  };
+  for (let attempt = 1; attempt <= SNAPSHOT_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const snapshot = await imouService.captureSnapshot(camera.camera_code, channelId);
+      const snapshotUrl = await cloudinaryService.uploadRemoteImage(
+        snapshot.url,
+        'camera-snapshots',
+      );
+      return {
+        cameraId: camera.camera_id,
+        cameraName: camera.camera_name,
+        channelId,
+        snapshotUrl,
+        capturedAt: new Date().toISOString(),
+      };
+    } catch (error) {
+      console.error('[SNAPSHOT FAILED]', {
+        cameraId: camera.camera_id,
+        attempt,
+        ossCode: error?.ossCode || null,
+        message: error?.message || String(error),
+      });
+      if (error?.ossCode !== 'NoSuchKey' || attempt === SNAPSHOT_MAX_ATTEMPTS) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, SNAPSHOT_RETRY_DELAY_MS));
+    }
+  }
+
+  throw new AppError('Snapshot capture attempts exhausted', 502);
 }
 
 async function getLiveStreams({ start = 1, limit = 20 } = {}) {
