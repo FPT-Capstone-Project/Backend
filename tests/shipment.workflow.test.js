@@ -16,7 +16,8 @@ async function setupDatabase() {
       user_id INTEGER NOT NULL REFERENCES users(user_id)
     );
     CREATE TABLE order_items (order_item_id INTEGER PRIMARY KEY, order_id INTEGER);
-    CREATE TABLE cultivation_sessions (session_id INTEGER PRIMARY KEY, order_item_id INTEGER);
+    CREATE TABLE cultivation_sessions (session_id INTEGER PRIMARY KEY, order_item_id INTEGER, order_id INTEGER UNIQUE);
+    CREATE TABLE harvest_requests (harvest_request_id INTEGER PRIMARY KEY, session_id INTEGER, harvest_method TEXT);
     CREATE TABLE notifications (
       notification_id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(user_id),

@@ -143,7 +143,7 @@ async function setStatus(client, shipmentId, status, actor) {
            ELSE shipped_at
          END,
          delivered_at = CASE
-           WHEN $2::text = 'DELIVERED' THEN COALESCE(delivered_at, CURRENT_TIMESTAMP)
+           WHEN $2::text = 'DELIVERED' THEN CURRENT_TIMESTAMP
            WHEN $2::text = 'RETURNED' THEN delivered_at
            ELSE NULL
          END
@@ -152,7 +152,11 @@ async function setStatus(client, shipmentId, status, actor) {
     [shipmentId, status],
   );
   const shipment = result.rows[0];
+  await notifyShipmentStatus(client, shipment, actor);
+  return shipment;
+}
 
+async function notifyShipmentStatus(client, shipment, actor) {
   const labels = {
     PENDING: 'Chờ giao hàng',
     SHIPPED: 'Đã bàn giao cho đơn vị vận chuyển',
@@ -172,12 +176,10 @@ async function setStatus(client, shipmentId, status, actor) {
      WHERE o.order_id = $1::integer`,
     [
       shipment.order_id,
-      `Đơn hàng #${shipment.order_id}: ${labels[status]}.`,
+      `Đơn hàng #${shipment.order_id}: ${labels[shipment.status]}.`,
       actor?.user_id || null,
     ],
   );
-
-  return shipment;
 }
 
 async function updateStatus(shipmentId, status, actor) {
@@ -193,6 +195,9 @@ async function updateStatus(shipmentId, status, actor) {
     );
     const shipment = current.rows[0];
     if (!shipment) throw new AppError('Shipment not found', 404);
+    if (shipment.cultivation && ['SHIPPED', 'IN_TRANSIT'].includes(status)) {
+      throw new AppError('Submit shipping details to dispatch a harvest shipment', 409);
+    }
     if (shipment.status === status) {
       await client.query('COMMIT');
       const { cultivation, ...data } = shipment;
@@ -202,9 +207,6 @@ async function updateStatus(shipmentId, status, actor) {
       const terminal = ['DELIVERED', 'CANCELLED', 'RETURNED'].includes(shipment.status);
       if (terminal && !(shipment.status === 'DELIVERED' && status === 'RETURNED')) {
         throw new AppError('Shipment is already closed', 409);
-      }
-      if (['SHIPPED', 'IN_TRANSIT'].includes(status)) {
-        throw new AppError('Harvest shipments wait for customer confirmation in PENDING', 409);
       }
       if (status === 'PENDING') throw new AppError('Shipment cannot be reset to pending', 409);
     }
@@ -240,12 +242,11 @@ async function confirmReceived(shipmentId, actor) {
     const current = await client.query('SELECT * FROM shipments WHERE shipment_id = $1 FOR UPDATE', [shipmentId]);
     const shipment = current.rows[0];
     if (!shipment) throw new AppError('Shipment not found', 404);
-    if (shipment.status === 'DELIVERED' && request.status === 'COMPLETED') {
-      await client.query('COMMIT');
-      return shipment;
+    if (shipment.harvest_request_id !== request.harvest_request_id || shipment.order_id !== request.order_id) {
+      throw new AppError('Shipment is not linked to a delivery harvest', 409);
     }
-    if (shipment.status !== 'PENDING') {
-      throw new AppError('Only pending shipments can be confirmed', 409);
+    if (shipment.status !== 'SHIPPED') {
+      throw new AppError('Only shipped harvest shipments can be confirmed', 409);
     }
     const harvest = await client.query(
       `SELECT 1 FROM harvests WHERE harvest_request_id = $1 AND session_id = $2 AND status = 'COMPLETED'`,
@@ -264,19 +265,48 @@ async function confirmReceived(shipmentId, actor) {
   }
 }
 
-async function updateDetails(shipmentId, details) {
+async function updateDetails(shipmentId, normalizeDetails, actor) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const currentResult = await client.query(
-      `SELECT status, shipped_at, delivered_at
-       FROM shipments
-       WHERE shipment_id = $1::integer
-       FOR UPDATE`,
+      `SELECT sh.status, sh.delivered_at, s.session_id,
+              hr.harvest_method
+       FROM shipments sh
+       LEFT JOIN cultivation_sessions s ON s.order_id = sh.order_id
+       LEFT JOIN harvest_requests hr ON hr.session_id = s.session_id
+         AND hr.harvest_request_id = sh.harvest_request_id
+       WHERE sh.shipment_id = $1
+       FOR UPDATE OF sh`,
       [shipmentId],
     );
     const current = currentResult.rows[0];
     if (!current) throw new AppError('Shipment not found', 404);
+
+    const cultivation = current.session_id !== null;
+    if (cultivation) {
+      if (current.harvest_method !== 'DELIVERY') {
+        throw new AppError('Shipment is not linked to a delivery harvest', 409);
+      }
+      if (current.status !== 'PENDING') {
+        throw new AppError('Only pending harvest shipments can be dispatched', 409);
+      }
+    }
+
+    const details = normalizeDetails(cultivation);
+    if (cultivation) {
+      const result = await client.query(
+        `UPDATE shipments
+         SET carrier = $2, tracking_code = COALESCE($3, tracking_code), shipping_fee = $4,
+             status = 'SHIPPED', shipped_at = CURRENT_TIMESTAMP, delivered_at = NULL
+         WHERE shipment_id = $1 RETURNING *`,
+        [shipmentId, details.carrier, details.trackingCode, details.shippingFee],
+      );
+      const shipment = result.rows[0];
+      await notifyShipmentStatus(client, shipment, actor);
+      await client.query('COMMIT');
+      return shipment;
+    }
 
     const shippedAt = details.shippedAt;
     const deliveredAt = details.deliveredAt === undefined
