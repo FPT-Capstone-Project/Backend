@@ -127,6 +127,8 @@ async function uploadRemoteImage(imageUrl, folder) {
       contentType: response.headers.get('content-type'),
       server: response.headers.get('server'),
       via: response.headers.get('via'),
+      ossRequestId: response.headers.get('x-oss-request-id'),
+      ossErrorCode: response.headers.get('x-oss-ec'),
     });
     throw new AppError(`Imou snapshot download failed (HTTP ${response.status})`, 502);
   }

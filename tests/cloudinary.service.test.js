@@ -67,6 +67,8 @@ test('logs safe response metadata when Imou snapshot download fails', async (t) 
       'content-type': 'text/html',
       server: 'snapshot-edge',
       via: 'proxy',
+      'x-oss-request-id': 'oss-request-123',
+      'x-oss-ec': '0026-00000001',
     },
   });
   console.error = (...args) => logged.push(args);
@@ -98,6 +100,8 @@ test('logs safe response metadata when Imou snapshot download fails', async (t) 
       contentType: 'text/html',
       server: 'snapshot-edge',
       via: 'proxy',
+      ossRequestId: 'oss-request-123',
+      ossErrorCode: '0026-00000001',
     },
   ]]);
   assert.doesNotMatch(JSON.stringify(logged), /token=private/);
