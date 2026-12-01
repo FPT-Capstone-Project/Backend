@@ -1,6 +1,25 @@
-# Hướng dẫn FE Webadmin: camera và chụp ảnh theo lịch
+# API tự động chụp ảnh và cấu hình thời gian chụp
 
-Tài liệu này hướng dẫn tích hợp cấu hình lịch chụp, chụp thử và xem lịch sử chụp camera trong Webadmin.
+Tài liệu mô tả các API dùng để cấu hình lịch tự động chụp camera, kiểm tra khay được gắn với camera, chụp thử và xem lịch sử. Tất cả URL bên dưới dùng tiền tố `/api`.
+
+## Tổng quan API
+
+| Method | Endpoint | Dùng để làm gì |
+|---|---|---|
+| `GET` | `/api/automatic-captures/configs` | Lấy danh sách camera và cấu hình lịch hiện tại |
+| `GET` | `/api/automatic-captures/cameras/{cameraId}/config` | Xem cấu hình lịch của một camera |
+| `PUT` | `/api/automatic-captures/cameras/{cameraId}/config` | Tạo hoặc cập nhật giờ chụp, bật/tắt lịch |
+| `GET` | `/api/automatic-captures/cameras/{cameraId}/trays` | Xem các khay/session hiện được gán trên tầng của camera |
+| `POST` | `/api/automatic-captures/test` | Chụp ngay để kiểm tra camera và quy trình tạo inspection |
+| `GET` | `/api/automatic-captures/logs` | Tìm lịch sử chụp, có lọc và phân trang |
+| `GET` | `/api/automatic-captures/logs/{logId}` | Xem chi tiết một lần chụp |
+| `POST` | `/api/cameras/{cameraId}/snapshot` | Chụp và lưu ảnh để xem; không tạo inspection |
+
+### Cách lịch tự động hoạt động
+
+Sau khi lưu lịch với `isEnabled: true`, worker của backend tự kiểm tra lịch mỗi phút. Khi đến một giờ đã cấu hình, backend chụp camera, tải ảnh lên Cloudinary và tạo inspection nguồn `AUTO` cho các khay đủ điều kiện ở tầng camera. Frontend không cần tự chạy timer hay gọi API vào từng giờ chụp.
+
+Giờ trong `captureTimes` dùng timezone của cấu hình; mặc định là `Asia/Ho_Chi_Minh`. API cấu hình hiện không nhận trường timezone. Camera phải ở trạng thái `ACTIVE` để cấu hình hoặc chụp.
 
 ## 1. Xác thực và quyền
 
@@ -73,7 +92,7 @@ Body:
 
 - `captureTimes`: danh sách giờ dạng `HH:mm`, không rỗng, không được trùng.
 - `isEnabled`: bật/tắt lịch. Khi tắt, vẫn gửi `captureTimes` hợp lệ.
-- Backend lưu giờ theo timezone của cấu hình; timezone mặc định là `Asia/Ho_Chi_Minh`.
+- Backend lưu giờ theo timezone của cấu hình; mặc định là `Asia/Ho_Chi_Minh`. Request này không cho thay đổi timezone.
 - Response `200`: `{ message, data }`.
 - Chỉ cấu hình được camera đang ACTIVE; camera không ACTIVE trả `409`.
 - Không có API xóa cấu hình; dùng `isEnabled: false` để tạm ngừng.
@@ -85,6 +104,15 @@ await api.put(`/automatic-captures/cameras/${cameraId}/config`, {
   captureTimes: ["08:00", "14:30"],
   isEnabled: true,
 });
+```
+
+Ví dụ dùng `curl`:
+
+```bash
+curl -X PUT "http://localhost:3000/api/automatic-captures/cameras/3/config" \
+  -H "Authorization: Bearer <accessToken>" \
+  -H "Content-Type: application/json" \
+  -d "{\"captureTimes\":[\"08:00\",\"14:30\"],\"isEnabled\":true}"
 ```
 
 Worker backend kiểm tra lịch mỗi phút. FE chỉ cần lưu cấu hình; không cần tự chạy timer hay gọi API tại mỗi giờ chụp.
