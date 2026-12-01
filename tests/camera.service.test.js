@@ -122,18 +122,14 @@ test('captures an active camera snapshot and uploads it to Cloudinary', async ()
   }
 });
 
-test('retries a missing Imou snapshot with a newly requested URL', async () => {
+test('retries the same Imou snapshot URL when OSS reports NoSuchKey', async () => {
   const { service, calls, imouService, cloudinaryService, restore } = loadSnapshotService();
   const originalConsoleError = console.error;
-  const snapshotUrls = [
-    'https://snapshot.example/image-1.jpg',
-    'https://snapshot.example/image-2.jpg',
-  ];
   let uploadAttempts = 0;
   console.error = () => {};
   imouService.captureSnapshot = async (...args) => {
     calls.push(['captureSnapshot', ...args]);
-    return { url: snapshotUrls.shift() };
+    return { url: 'https://snapshot.example/image.jpg' };
   };
   cloudinaryService.uploadRemoteImage = async (...args) => {
     calls.push(['uploadRemoteImage', ...args]);
@@ -150,9 +146,8 @@ test('retries a missing Imou snapshot with a newly requested URL', async () => {
     const snapshot = await service.captureSnapshot(5, '2');
     assert.deepEqual(calls, [
       ['captureSnapshot', 'device-123', '2'],
-      ['uploadRemoteImage', 'https://snapshot.example/image-1.jpg', 'camera-snapshots'],
-      ['captureSnapshot', 'device-123', '2'],
-      ['uploadRemoteImage', 'https://snapshot.example/image-2.jpg', 'camera-snapshots'],
+      ['uploadRemoteImage', 'https://snapshot.example/image.jpg', 'camera-snapshots'],
+      ['uploadRemoteImage', 'https://snapshot.example/image.jpg', 'camera-snapshots'],
     ]);
     assert.equal(snapshot.snapshotUrl, 'https://res.cloudinary.com/test/image/upload/snapshot.jpg');
   } finally {
