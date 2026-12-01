@@ -120,6 +120,14 @@ async function uploadRemoteImage(imageUrl, folder) {
   }
 
   if (!response.ok) {
+    console.error('Imou snapshot download failed:', {
+      hostname: url.hostname,
+      status: response.status,
+      statusText: response.statusText,
+      contentType: response.headers.get('content-type'),
+      server: response.headers.get('server'),
+      via: response.headers.get('via'),
+    });
     throw new AppError(`Imou snapshot download failed (HTTP ${response.status})`, 502);
   }
   if (!(response.headers.get('content-type') || '').toLowerCase().startsWith('image/')) {

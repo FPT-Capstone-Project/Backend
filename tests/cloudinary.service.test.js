@@ -56,6 +56,53 @@ test('downloads an Imou image and uploads its bytes to Cloudinary', async (t) =>
   });
 });
 
+test('logs safe response metadata when Imou snapshot download fails', async (t) => {
+  const originalFetch = global.fetch;
+  const originalConsoleError = console.error;
+  const logged = [];
+  global.fetch = async () => new Response('Not found', {
+    status: 404,
+    statusText: 'Not Found',
+    headers: {
+      'content-type': 'text/html',
+      server: 'snapshot-edge',
+      via: 'proxy',
+    },
+  });
+  console.error = (...args) => logged.push(args);
+  t.after(() => {
+    global.fetch = originalFetch;
+    console.error = originalConsoleError;
+  });
+  mockCloudinary(t, () => {
+    throw new Error('Cloudinary should not be called for a failed download');
+  });
+
+  await assert.rejects(
+    cloudinaryService.uploadRemoteImage(
+      'https://snapshot.example/image.jpg?token=private',
+      'camera-snapshots',
+    ),
+    (error) => {
+      assert.equal(error.statusCode, 502);
+      assert.equal(error.message, 'Imou snapshot download failed (HTTP 404)');
+      return true;
+    },
+  );
+  assert.deepEqual(logged, [[
+    'Imou snapshot download failed:',
+    {
+      hostname: 'snapshot.example',
+      status: 404,
+      statusText: 'Not Found',
+      contentType: 'text/html',
+      server: 'snapshot-edge',
+      via: 'proxy',
+    },
+  ]]);
+  assert.doesNotMatch(JSON.stringify(logged), /token=private/);
+});
+
 test('reports sanitized snapshot upload errors without exposing remote URL tokens', async (t) => {
   const originalFetch = global.fetch;
   global.fetch = async () => new Response(Buffer.from('image'), {
