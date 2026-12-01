@@ -93,6 +93,7 @@ router.get('/configs', ...staffOnly, controller.listConfigs);
  *   put:
  *     tags: [Automatic Captures]
  *     summary: Create or update an active camera's capture configuration
+ *     description: The backend worker checks enabled schedules every minute using each configuration's timezone. At a matching time it captures and uploads an image, then creates AUTO inspections for eligible trays. Scheduled inspections use AUTO_CAPTURE_INSPECTED_BY_USER_ID as inspected_by.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path

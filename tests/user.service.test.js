@@ -24,6 +24,14 @@ function loadService({ detail = { user_id: 7, role_name: 'Customer' } } = {}) {
         calls.push({ method: 'updateStatusById', userId, status });
         return { user_id: userId, status };
       },
+      roleExistsById: async (roleId) => {
+        calls.push({ method: 'roleExistsById', roleId });
+        return roleId === 2;
+      },
+      updateRoleById: async (userId, roleId) => {
+        calls.push({ method: 'updateRoleById', userId, roleId });
+        return detail ? { user_id: userId } : null;
+      },
       updateProfileById: async (userId, profile) => {
         calls.push({ method: 'updateProfileById', userId, profile });
         return detail ? { user_id: userId, ...profile } : null;
@@ -100,5 +108,33 @@ test('normalizes a valid status and rejects an invalid status', async () => {
   await assert.rejects(
     () => service.updateUserStatus(7, { status: 'deleted' }),
     { statusCode: 400, message: 'status must be ACTIVE, INACTIVE, or BLOCKED' },
+  );
+});
+
+test('updates a user role after validating the role exists', async () => {
+  const { service, calls } = loadService();
+
+  const user = await service.updateUserRole('7', { roleId: 2 });
+
+  assert.deepEqual(user, { user_id: 7, role_name: 'Customer' });
+  assert.deepEqual(calls.slice(0, 2), [
+    { method: 'roleExistsById', roleId: 2 },
+    { method: 'updateRoleById', userId: 7, roleId: 2 },
+  ]);
+  assert.equal(calls[2].method, 'findDetailById');
+  await assert.rejects(
+    () => service.updateUserRole(7, { roleId: 99 }),
+    { statusCode: 400, message: 'Role not found' },
+  );
+  await assert.rejects(
+    () => service.updateUserRole(7, { roleId: 'invalid' }),
+    { statusCode: 400, message: 'roleId must be a positive integer' },
+  );
+  assert.equal(calls.length, 4);
+
+  const missing = loadService({ detail: null });
+  await assert.rejects(
+    () => missing.service.updateUserRole(7, { roleId: 2 }),
+    { statusCode: 404, message: 'User not found' },
   );
 });

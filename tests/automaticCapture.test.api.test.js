@@ -243,7 +243,20 @@ test('manual camera test capture logs the image and creates AUTO inspections per
     )).rows[0];
     assert.equal(failedLog.status, 'FAILED');
     assert.match(failedLog.error_message, /Imou snapshot failed/);
-    assert.deepEqual(captureCalls, [1, 2, 4]);
+
+    await require(servicePath).captureScheduled(
+      1,
+      new Date('2026-11-27T01:00:00.000Z'),
+      1,
+    );
+    const scheduledInspection = (await db.query(`
+      SELECT i.inspected_by, i.source
+      FROM cultivation_inspections i
+      INNER JOIN automatic_capture_logs l ON l.log_id = i.capture_log_id
+      WHERE l.camera_id = 1 AND l.scheduled_at = '2026-11-27T01:00:00.000Z'
+    `)).rows[0];
+    assert.deepEqual(scheduledInspection, { inspected_by: 1, source: 'AUTO' });
+    assert.deepEqual(captureCalls, [1, 2, 4, 1]);
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     for (const modulePath of modulePaths) {

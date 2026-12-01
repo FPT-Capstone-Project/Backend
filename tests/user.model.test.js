@@ -30,17 +30,22 @@ test('returns user role and independent order and cultivation session counts', a
     const userModel = require('../src/models/user.model');
     const users = await userModel.findAllWithRole({ roleId: 2 });
     const detail = await userModel.findDetailById(1);
+    assert.equal(await userModel.roleExistsById(1), true);
+    assert.equal(await userModel.roleExistsById(99), false);
+    const roleUpdated = await userModel.updateRoleById(1, 1);
+    assert.equal(roleUpdated.user_id, 1);
     const updated = await userModel.updateStatusById(1, 'BLOCKED');
 
     assert.equal(users.length, 1);
     assert.equal(users[0].role_name, 'Customer');
     assert.equal(detail.order_count, 2);
     assert.equal(detail.cultivation_session_count, 1);
+    assert.equal((await userModel.findDetailById(1)).role_name, 'Admin');
     assert.equal(updated.status, 'BLOCKED');
     const profile = await userModel.updateProfileById(1, { fullName: "O'Brien", phone: '0901234567' });
     assert.equal(profile.full_name, "O'Brien");
     assert.equal(profile.email, 'customer@example.test');
-    assert.equal(profile.role_id, 2);
+    assert.equal(profile.role_id, 1);
     assert.equal(profile.status, 'BLOCKED');
     assert.equal(profile.phone, '0901234567');
     assert.equal(Object.hasOwn(profile, 'password_hash'), false);

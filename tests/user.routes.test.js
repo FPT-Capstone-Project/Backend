@@ -28,6 +28,7 @@ test('user management routes require the Admin role', async () => {
       getById: noop,
       create: noop,
       updateStatus: noop,
+      updateRole: noop,
       updateProfile: (req, res) => res.json({ userId: req.user.user_id }),
     },
   };
@@ -56,6 +57,18 @@ test('user management routes require the Admin role', async () => {
 
     assert.equal(adminResponse.status, 204);
     assert.equal(operatorResponse.status, 403);
+
+    const roleUrl = `http://127.0.0.1:${server.address().port}/api/users/7/role`;
+    const adminRoleResponse = await fetch(roleUrl, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const operatorRoleResponse = await fetch(roleUrl, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${operatorToken}` },
+    });
+    assert.equal(adminRoleResponse.status, 204);
+    assert.equal(operatorRoleResponse.status, 403);
 
     const profileUrl = `http://127.0.0.1:${server.address().port}/api/users/me`;
     const anonymousProfile = await fetch(profileUrl, { method: 'PATCH' });

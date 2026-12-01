@@ -58,6 +58,18 @@ async function updateUserStatus(userId, payload = {}) {
   return user;
 }
 
+async function updateUserRole(userId, payload = {}) {
+  const parsedUserId = parseId(userId, 'userId');
+  const roleId = parseId(payload.roleId ?? payload.role_id, 'roleId');
+  if (!await userModel.roleExistsById(roleId)) {
+    throw new AppError('Role not found', 400);
+  }
+
+  const user = await userModel.updateRoleById(parsedUserId, roleId);
+  if (!user) throw new AppError('User not found', 404);
+  return getUserDetail(parsedUserId);
+}
+
 async function updateProfile(userId, payload = {}) {
   const fields = ['fullName', 'phone', 'address'];
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)
@@ -88,5 +100,6 @@ module.exports = {
   getUserDetail,
   createUser,
   updateUserStatus,
+  updateUserRole,
   updateProfile,
 };

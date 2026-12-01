@@ -20,9 +20,14 @@ async function updateStatus(req, res) {
   res.json({ message: 'User status updated successfully', data: user });
 }
 
+async function updateRole(req, res) {
+  const user = await userService.updateUserRole(req.params.userId, req.body || {});
+  res.json({ message: 'User role updated successfully', data: user });
+}
+
 async function updateProfile(req, res) {
   const user = await userService.updateProfile(req.user.user_id, req.body || {});
   res.json({ message: 'Profile updated successfully', data: user });
 }
 
-module.exports = { list, getById, create, updateStatus, updateProfile };
+module.exports = { list, getById, create, updateStatus, updateRole, updateProfile };
