@@ -60,11 +60,14 @@ test('logs safe response metadata when Imou snapshot download fails', async (t) 
   const originalFetch = global.fetch;
   const originalConsoleError = console.error;
   const logged = [];
-  global.fetch = async () => new Response('Not found', {
+  const xmlError = '<Error><Code>NoSuchKey</Code><Message>The object was not found</Message>'
+    + '<Secret>private-secret</Secret><Url>https://snapshot.example/image?token=private</Url>'
+    + '</Error>';
+  global.fetch = async () => new Response(xmlError, {
     status: 404,
     statusText: 'Not Found',
     headers: {
-      'content-type': 'text/html',
+      'content-type': 'application/xml',
       server: 'snapshot-edge',
       via: 'proxy',
       'x-oss-request-id': 'oss-request-123',
@@ -97,14 +100,16 @@ test('logs safe response metadata when Imou snapshot download fails', async (t) 
       hostname: 'snapshot.example',
       status: 404,
       statusText: 'Not Found',
-      contentType: 'text/html',
+      responseBody: '<Error><Code>NoSuchKey</Code><Message>The object was not found</Message>'
+        + '<Secret>[redacted]</Secret><Url>[remote URL]</Url></Error>',
+      contentType: 'application/xml',
       server: 'snapshot-edge',
       via: 'proxy',
       ossRequestId: 'oss-request-123',
       ossErrorCode: '0026-00000001',
     },
   ]]);
-  assert.doesNotMatch(JSON.stringify(logged), /token=private/);
+  assert.doesNotMatch(JSON.stringify(logged), /private-secret|token=private/);
 });
 
 test('reports sanitized snapshot upload errors without exposing remote URL tokens', async (t) => {
