@@ -190,6 +190,43 @@ test('captures an Imou camera snapshot and returns its HTTPS URL', async () => {
   }
 });
 
+test('requests a fresh Imou snapshot URL for every capture', async () => {
+  const requests = [];
+  const responses = [
+    { accessToken: 'temporary-token', expireTime: 3600 },
+    { url: 'https://snapshot.example/image-1.jpg' },
+    { url: 'https://snapshot.example/image-2.jpg' },
+  ];
+  const restore = configureImou(async (url, options) => {
+    const request = JSON.parse(options.body);
+    requests.push({ url, request });
+    return {
+      ok: true,
+      json: async () => ({ result: { code: '0', data: responses.shift() } }),
+    };
+  });
+
+  try {
+    delete require.cache[require.resolve('../src/services/imou.service')];
+    const service = require('../src/services/imou.service');
+    assert.deepEqual(
+      await service.captureSnapshot('device-123', '0'),
+      { url: 'https://snapshot.example/image-1.jpg' },
+    );
+    assert.deepEqual(
+      await service.captureSnapshot('device-123', '0'),
+      { url: 'https://snapshot.example/image-2.jpg' },
+    );
+    assert.deepEqual(requests.map(({ url }) => url.split('/').pop()), [
+      'accessToken',
+      'setDeviceSnapEnhanced',
+      'setDeviceSnapEnhanced',
+    ]);
+  } finally {
+    restore();
+  }
+});
+
 test('refreshes the access token once when Imou returns TK1002', async () => {
   const requests = [];
   let bindAttempts = 0;
