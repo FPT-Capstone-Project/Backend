@@ -99,6 +99,25 @@ async function updateStatusById(userId, status) {
   return result.rows[0] || null;
 }
 
+async function roleExistsById(roleId) {
+  const result = await pool.query(
+    'SELECT 1 FROM roles WHERE role_id = $1 LIMIT 1',
+    [roleId],
+  );
+  return result.rowCount > 0;
+}
+
+async function updateRoleById(userId, roleId) {
+  const result = await pool.query(
+    `UPDATE users
+     SET role_id = $2, updated_at = NOW()
+     WHERE user_id = $1
+     RETURNING user_id`,
+    [userId, roleId],
+  );
+  return result.rows[0] || null;
+}
+
 async function updateProfileById(userId, profile) {
   const columns = { fullName: 'full_name', phone: 'phone', address: 'address' };
   const fields = Object.keys(columns).filter((field) => Object.hasOwn(profile, field));
@@ -118,6 +137,8 @@ module.exports = {
   findAllWithRole,
   findDetailById,
   updateStatusById,
+  roleExistsById,
+  updateRoleById,
   updateProfileById,
 };
 

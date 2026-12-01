@@ -63,10 +63,43 @@ async function createCaptureLog(cameraId, scheduledAt) {
   const result = await pool.query(
     `INSERT INTO public.automatic_capture_logs (camera_id, scheduled_at)
      VALUES ($1, $2)
+     ON CONFLICT (camera_id, scheduled_at) DO NOTHING
      RETURNING log_id`,
     [cameraId, scheduledAt],
   );
   return result.rows[0] || null;
+}
+
+async function findDueCaptures(scheduledAt) {
+  const result = await pool.query(
+    `SELECT c.camera_id
+     FROM public.automatic_capture_configs ac
+     INNER JOIN public.cameras c ON c.camera_id = ac.camera_id
+     WHERE ac.is_enabled = TRUE
+       AND c.status = 'ACTIVE'
+       AND EXISTS (
+         SELECT 1
+         FROM unnest(ac.capture_times) AS configured(capture_time)
+         WHERE to_char(configured.capture_time, 'HH24:MI')
+           = to_char($1::timestamptz AT TIME ZONE ac.timezone, 'HH24:MI')
+       )
+     ORDER BY c.camera_id`,
+    [scheduledAt],
+  );
+  return result.rows;
+}
+
+async function failStaleCaptureLogs() {
+  const result = await pool.query(
+    `UPDATE public.automatic_capture_logs
+     SET status = 'FAILED',
+         error_message = 'Capture worker stopped before completing this scheduled capture',
+         completed_at = NOW()
+     WHERE status = 'PROCESSING'
+       AND started_at < NOW() - INTERVAL '30 minutes'
+     RETURNING log_id`,
+  );
+  return result.rows;
 }
 
 async function recordCaptureImage(logId, imageUrl, publicId, capturedAt) {
@@ -254,6 +287,8 @@ module.exports = {
   findCameraById,
   findTraysByFloor,
   createCaptureLog,
+  findDueCaptures,
+  failStaleCaptureLogs,
   recordCaptureImage,
   findActiveSessionTrays,
   createCaptureInspection,
