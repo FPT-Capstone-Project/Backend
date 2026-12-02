@@ -138,6 +138,18 @@ async function generateMissingQrTokens(actor) {
   return { updated_count: trayIds.length, tray_ids: trayIds };
 }
 
+async function regenerateCultivationTrayQrToken(trayId, actor) {
+  requireStaff(actor);
+  const id = parseId(trayId, 'trayId');
+  try {
+    const result = await cultivationTrayModel.regenerateQrToken(id);
+    if (!result) throw new AppError('Cultivation tray not found', 404);
+    return result;
+  } catch (error) {
+    handleDatabaseError(error, 'regenerate QR token');
+  }
+}
+
 async function getCultivationTrayByQrToken(value) {
   const qrToken = typeof value === 'string' ? value.trim() : '';
   if (!qrToken || qrToken.length > 256) throw new AppError('qrToken is required and must be valid', 400);
@@ -211,6 +223,7 @@ module.exports = {
   createCultivationTray,
   getCultivationTrayQrImage,
   generateMissingQrTokens,
+  regenerateCultivationTrayQrToken,
   getCultivationTrayByQrToken,
   updateCultivationTray,
   deleteCultivationTray,
