@@ -8,6 +8,7 @@ const SESSION_STATUSES = [
   'PENDING',
   'SPAWN_RESTING',
   'MYCELIAL_DEVELOPMENT',
+  'THERMAL_SHOCK',
   'READY_FOR_CULTIVATION',
   'CULTIVATING',
   'HARVEST_READY',
@@ -185,10 +186,11 @@ async function changeFarmStage(sessionId, payload = {}) {
   if (![
     'SPAWN_RESTING',
     'MYCELIAL_DEVELOPMENT',
+    'THERMAL_SHOCK',
     'READY_FOR_CULTIVATION',
   ].includes(nextStage)) {
     throw new AppError(
-      'stage must be SPAWN_RESTING, MYCELIAL_DEVELOPMENT, or READY_FOR_CULTIVATION',
+      'stage must be SPAWN_RESTING, MYCELIAL_DEVELOPMENT, THERMAL_SHOCK, or READY_FOR_CULTIVATION',
       400,
     );
   }

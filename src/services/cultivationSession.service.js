@@ -7,6 +7,7 @@ const SESSION_STATUSES = [
   'PENDING',
   'SPAWN_RESTING',
   'MYCELIAL_DEVELOPMENT',
+  'THERMAL_SHOCK',
   'READY_FOR_CULTIVATION',
   'CULTIVATING',
   'HARVEST_READY',
@@ -555,6 +556,7 @@ async function sendSessionNotification(sessionId, payload = {}, createdBy) {
   if (!recipient) throw new AppError('Cultivation session not found', 404);
   if (![
     'PENDING', 'SPAWN_RESTING', 'MYCELIAL_DEVELOPMENT',
+    'THERMAL_SHOCK',
     'READY_FOR_CULTIVATION', 'CULTIVATING', 'HARVEST_READY', 'HARVESTING',
   ].includes(recipient.status)) {
     throw new AppError('Cannot send notifications for a completed or cancelled session', 409);

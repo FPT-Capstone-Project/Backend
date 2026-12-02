@@ -25,6 +25,7 @@ async function findAllForFarm(status) {
   let filter = `WHERE o.payment_status = 'PAID'
     AND s.status IN (
       'PENDING', 'SPAWN_RESTING', 'MYCELIAL_DEVELOPMENT',
+      'THERMAL_SHOCK',
       'READY_FOR_CULTIVATION', 'CULTIVATING', 'HARVEST_READY', 'HARVESTING'
     )`;
   if (status) {
@@ -400,8 +401,9 @@ async function changeStage(sessionId, nextStage) {
     // Resting and incubation are one phase; retain both existing DB values for compatibility.
     const transitions = {
       PENDING: ['SPAWN_RESTING', 'MYCELIAL_DEVELOPMENT'],
-      SPAWN_RESTING: ['READY_FOR_CULTIVATION'],
-      MYCELIAL_DEVELOPMENT: ['READY_FOR_CULTIVATION'],
+      SPAWN_RESTING: ['THERMAL_SHOCK'],
+      MYCELIAL_DEVELOPMENT: ['THERMAL_SHOCK'],
+      THERMAL_SHOCK: ['READY_FOR_CULTIVATION'],
     };
     if (!transitions[session.status]?.includes(nextStage)) {
       throw new AppError(`Cannot change session from ${session.status} to ${nextStage}`, 409);
@@ -420,7 +422,7 @@ async function changeStage(sessionId, nextStage) {
       }
     }
 
-    if (nextStage === 'READY_FOR_CULTIVATION') {
+    if (nextStage === 'THERMAL_SHOCK') {
       const latestInspection = await client.query(
         `SELECT stage, condition, total_checked
          FROM spawn_inspections
@@ -433,7 +435,7 @@ async function changeStage(sessionId, nextStage) {
         || !['RESTING', 'MYCELIAL_DEVELOPMENT'].includes(latestInspection.rows[0].stage)
         || latestInspection.rows[0].condition !== 'NORMAL'
         || Number(latestInspection.rows[0].total_checked) !== Number(session.spawn_quantity)) {
-        throw new AppError('A normal inspection of all spawn units is required before cultivation', 409);
+        throw new AppError('A normal inspection of all spawn units is required before thermal shock', 409);
       }
 
     }
@@ -461,6 +463,10 @@ async function changeStage(sessionId, nextStage) {
        MYCELIAL_DEVELOPMENT: {
          title: 'Tơ nấm đang phát triển',
          message: 'Phôi nấm đang phát triển tơ trước khi đưa vào khu nuôi trồng.',
+       },
+       THERMAL_SHOCK: {
+         title: 'Phôi nấm đang sốc nhiệt',
+         message: 'Phôi nấm đã chuyển từ ủ tơ sang sốc nhiệt.',
        },
        READY_FOR_CULTIVATION: {
          title: 'Phôi nấm đã sẵn sàng',
