@@ -142,6 +142,17 @@ async function findQrTokenById(trayId, db = pool) {
   return result.rows[0] || null;
 }
 
+async function regenerateQrToken(trayId, db = pool) {
+  const result = await db.query(
+    `UPDATE cultivation_trays
+     SET qr_token = $2, updated_at = CURRENT_TIMESTAMP
+     WHERE tray_id = $1
+     RETURNING tray_id, qr_token`,
+    [trayId, createQrToken()],
+  );
+  return result.rows[0] || null;
+}
+
 async function generateMissingQrTokens(db = pool) {
   const client = db.connect ? await db.connect() : db;
   try {
@@ -232,6 +243,7 @@ module.exports = {
   findFloorById,
   create,
   findQrTokenById,
+  regenerateQrToken,
   generateMissingQrTokens,
   findByQrToken,
   updateById,

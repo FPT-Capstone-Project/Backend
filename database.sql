@@ -380,8 +380,10 @@ ALTER TABLE public.cultivation_sessions
     'PENDING',
     'SPAWN_RESTING',
     'MYCELIAL_DEVELOPMENT',
+    'THERMAL_SHOCK',
     'READY_FOR_CULTIVATION',
     'CULTIVATING',
+    'HARVEST_READY',
     'HARVESTING',
     'COMPLETED',
     'CANCELLED'
@@ -402,7 +404,7 @@ CREATE TABLE public.spawn_inspections (
   next_check_at        TIMESTAMPTZ,
   inspected_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT chk_si_stage CHECK (stage IN ('RESTING', 'MYCELIAL_DEVELOPMENT')),
+  CONSTRAINT chk_si_stage CHECK (stage IN ('RESTING', 'MYCELIAL_DEVELOPMENT', 'THERMAL_SHOCK')),
   CONSTRAINT chk_si_condition CHECK (condition IN ('NORMAL', 'WARNING', 'ABNORMAL')),
   CONSTRAINT chk_si_total CHECK (total_checked > 0),
   CONSTRAINT chk_si_nonneg CHECK (
@@ -504,6 +506,7 @@ CREATE TABLE public.cultivation_inspections (
       growth_status IS NULL
       OR growth_status IN (
         'FRUITING_INITIATION',
+        'THERMAL_SHOCK',
         'PINNING',
         'YOUNG_FRUITING',
         'MATURATION'
