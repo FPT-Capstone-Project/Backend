@@ -147,6 +147,27 @@ test('IoT migration and model SQL against isolated PostgreSQL', async (t) => {
       assert.equal(sensor.ok, true);
       assert.equal(sensor.healthReason, null);
     });
+    await t.test('manual misting can be turned on twice with one OFF acknowledgement per live falling edge', async (t) => {
+      await db.exec(`INSERT INTO roles(role_name) VALUES('Farm Operator');
+        INSERT INTO users(role_id,email,password_hash,full_name) VALUES(1,'mist@example.test','test','Operator');
+        INSERT INTO cultivation_floors(room_id,floor_number,floor_name,master_id,node_address,misting_ssr_channel)
+        VALUES(1,1,'Floor',1,1,1)`);
+      const mqtt = require('../src/services/iotMqtt.service');
+      const publish = t.mock.method(mqtt, 'publish', async () => {});
+      const service = require('../src/services/iot.service');
+      const off = { type: 'ssr', master: 'master01', channel: 1, state: 'OFF' };
+      for (let cycle = 0; cycle < 2; cycle++) {
+        await service.control('master01', 1, { action: 'ON' }, 1);
+        const at = new Date(Date.now() + cycle * 20_000);
+        await model.receive({ ...off, state: 'ON' }, at, false);
+        const ended = new Date(at.getTime() + 10_000);
+        const edge = await model.receive(off, ended, false);
+        await service.acknowledgeMistingOff(off, ended, edge);
+        await service.acknowledgeMistingOff(off, ended, edge);
+        assert.equal(await model.receive(off, ended, false), true);
+      }
+      assert.deepEqual(publish.mock.calls.map(call => call.arguments[2]), ['ON','OFF','ON','OFF']);
+    });
     await t.test('crash-left pending commands expire without replay', async () => {
       const record = await model.createCommand(await model.findMaster('master01'), 2, 'OFF', null);
       await db.query("UPDATE iot_device_commands SET expires_at=now()-interval '1 second' WHERE id=$1", [record.commandId]);

@@ -124,4 +124,27 @@ function createIotService(repository = model, publisher = mqtt, { now = () => pe
   };
 }
 
-module.exports = { ...createIotService(), createIotService };
+const service = createIotService();
+
+async function acknowledgeMistingOff(message, receivedAt, { masterId, manualOnAt }) {
+  const repo = require('../models/autoMisting.model');
+  return repo.lockChannel(masterId, message.channel, async () => {
+    // Recheck ownership and command identity under the same lock used by publishers.
+    const floor = await repo.one(`SELECT f.floor_id FROM cultivation_floors f
+      JOIN iot_ssr_states s ON s.master_id=f.master_id AND s.channel=f.misting_ssr_channel
+      WHERE f.master_id=$1 AND f.misting_ssr_channel=$2 AND s.desired_state='ON'
+        AND s.command_requested_at=$3 AND s.reported_state='OFF'
+        AND s.state_reported_at=$4 AND s.reported_retained=false`,
+    [masterId, message.channel, manualOnAt, receivedAt]);
+    if (!floor) return;
+    const last = await repo.one(`SELECT action,status,requested_by FROM iot_device_commands
+      WHERE master_id=$1 AND channel=$2 ORDER BY requested_at DESC LIMIT 1`, [masterId, message.channel]);
+    if (last?.action !== 'ON' || last.status !== 'PUBLISHED' || last.requested_by == null) return;
+    const run = await repo.run(floor.floor_id);
+    const runtime = await repo.runtime(floor.floor_id);
+    if (run?.status === 'RUNNING' || ['ON_REQUESTED','MISTING','OFF_PENDING'].includes(runtime.control_state)) return;
+    await service.control(message.master, message.channel, { action: 'OFF' }, null, { automatic: true, lockHeld: true });
+  });
+}
+
+module.exports = { ...service, createIotService, acknowledgeMistingOff };

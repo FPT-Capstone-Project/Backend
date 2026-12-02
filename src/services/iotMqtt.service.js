@@ -101,6 +101,13 @@ function createMqttService({ connect = mqtt.connect, repository = model, config 
           logger.warn('Đã bỏ qua bản tin MQTT: bộ điều khiển trung tâm chưa được đăng ký');
           return;
         }
+        if (accepted.manualOnAt) {
+          try {
+            await require('./iot.service').acknowledgeMistingOff(message, receivedAt, accepted);
+          } catch (error) {
+            logger.error('Không thể xác nhận tắt van phun sương', { masterId: message.master, channel: message.channel, message: error.message });
+          }
+        }
         try {
           const master = await repository.findMaster(message.master);
           if (!master || master.cultivationRoomId == null) return;

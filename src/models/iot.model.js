@@ -127,12 +127,22 @@ async function receive(message, receivedAt, retained, diagnostics) {
         WHERE id=$1 AND (status_received_at IS NULL OR status_received_at <= $3)`,
       [master.id, message.status, receivedAt, retained]);
     } else if (message.type === 'ssr') {
+      // Capture a live falling edge before replacing the channel snapshot.
+      let manualOnAt;
+      if (!retained && message.state === 'OFF' && [1, 2].includes(message.channel)) {
+        const previous = await db.query(`SELECT command_requested_at FROM iot_ssr_states
+          WHERE master_id=$1 AND channel=$2 AND desired_state='ON' AND reported_state='ON'
+          AND reported_retained=false AND state_reported_at <= $3 AND command_requested_at < $3`,
+        [master.id, message.channel, receivedAt]);
+        manualOnAt = previous.rows[0]?.command_requested_at;
+      }
       await db.query(`INSERT INTO iot_ssr_states(master_id,channel,reported_state,state_reported_at,reported_retained)
         VALUES ($1,$2,$3,$4,$5) ON CONFLICT (master_id,channel) DO UPDATE SET
         reported_state=EXCLUDED.reported_state, state_reported_at=EXCLUDED.state_reported_at,
         reported_retained=EXCLUDED.reported_retained, updated_at=now()
         WHERE iot_ssr_states.state_reported_at IS NULL OR iot_ssr_states.state_reported_at <= EXCLUDED.state_reported_at`,
       [master.id, message.channel, message.state, receivedAt, retained]);
+      if (manualOnAt) return { manualOnAt, masterId: master.id };
     }
     return true;
   }, diagnostics);
