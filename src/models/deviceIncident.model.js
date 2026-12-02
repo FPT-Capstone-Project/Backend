@@ -119,6 +119,7 @@ async function scan() {
               (($4::integer IS NOT NULL AND t.floor_id=$4) OR
                 ($4::integer IS NULL AND f.master_id=$5 AND f.status='ACTIVE'))
               AND cs.status IN ('PENDING','SPAWN_RESTING','MYCELIAL_DEVELOPMENT',
+                'THERMAL_SHOCK',
                 'READY_FOR_CULTIVATION','CULTIVATING','HARVEST_READY','HARVESTING')
           )))`, [incident.incident_id,
         `${location} đang gặp vấn đề. Nhân viên đã được thông báo và sẽ kiểm tra, sửa chữa ngay.`,

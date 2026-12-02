@@ -1228,6 +1228,7 @@ async function completeForAdmin(sessionId, note) {
        )
          AND status IN (
           'PENDING', 'SPAWN_RESTING', 'MYCELIAL_DEVELOPMENT',
+          'THERMAL_SHOCK',
           'READY_FOR_CULTIVATION', 'CULTIVATING', 'HARVEST_READY', 'HARVESTING'
          )`,
       [session.order_id],
@@ -1275,6 +1276,7 @@ async function cancelForAdmin(sessionId, reason) {
     if (!session) throw new AppError('Cultivation session not found', 404);
     if (![
       'PENDING', 'SPAWN_RESTING', 'MYCELIAL_DEVELOPMENT',
+      'THERMAL_SHOCK',
       'READY_FOR_CULTIVATION', 'CULTIVATING', 'HARVEST_READY', 'HARVESTING',
     ].includes(session.status)) {
       throw new AppError('Only unfinished cultivation sessions can be cancelled', 409);
