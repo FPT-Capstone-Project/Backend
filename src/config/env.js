@@ -29,6 +29,7 @@ const env = {
   imouAppId: process.env.IMOU_APP_ID || '',
   imouAppSecret: process.env.IMOU_APP_SECRET || '',
   imouRegion: process.env.IMOU_REGION || '',
+  autoCaptureInspectedByUserId: process.env.AUTO_CAPTURE_INSPECTED_BY_USER_ID || '',
 
   smtpHost: process.env.SMTP_HOST || '',
   smtpPort: Number(process.env.SMTP_PORT || 587),

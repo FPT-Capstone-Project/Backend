@@ -8,7 +8,8 @@ const upload = require('../middlewares/upload.middleware');
  * /api/orders/{orderId}/complaints:
  *   post:
  *     tags: [Complaints]
- *     summary: Customer submits a delivered harvest complaint
+ *     summary: Customer submits a complaint after a harvest handover
+ *     description: Available within 48 hours after delivery confirmation or completed pickup; one complaint per order.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: path, name: orderId, required: true, schema: { type: integer, minimum: 1 } }
@@ -30,7 +31,7 @@ const upload = require('../middlewares/upload.middleware');
  *       201: { description: Complaint created with PENDING status }
  *       400: { description: Invalid content or image files }
  *       404: { description: Order not found or not owned }
- *       409: { description: Ineligible shipment or duplicate complaint }
+ *       409: { description: Ineligible handover or duplicate complaint }
  * /api/complaints:
  *   get:
  *     tags: [Complaints]

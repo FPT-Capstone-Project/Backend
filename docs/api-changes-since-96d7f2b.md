@@ -286,15 +286,22 @@ curl.exe -X POST "$BASE_URL/api/harvests" `
 
 Sau khi ghi yield, dùng `POST /api/harvests/{id}/complete` để hoàn tất bản ghi thu hoạch. Với hình thức giao hàng, hệ thống tạo shipment ở bước hoàn tất thu hoạch.
 
+### Ghi thông tin vận chuyển và bàn giao shipment
+
+**`PATCH /api/shipments/{id}/details`**
+
+- Admin hoặc Farm Operator gửi `carrier` và `shippingFee` cho shipment thu hoạch `PENDING`. `trackingCode` là tùy chọn.
+- Hệ thống lưu thông tin, chuyển shipment sang `SHIPPED`, ghi `shipped_at` và gửi thông báo. Gọi lại sau khi đã chuyển trạng thái trả `409`.
+- Yêu cầu nhận và phiên trồng được giữ mở, khay vẫn được sử dụng cho đến khi khách hàng xác nhận đã nhận hàng.
+
 ### Khách hàng xác nhận đã nhận shipment
 
 **`PATCH /api/shipments/{id}/confirm-received`**
 
 - Quyền: Customer; chỉ xác nhận được shipment thuộc đơn hàng của chính khách hàng.
-- Dùng cho shipment thu hoạch đang ở `PENDING`.
-- Thành công chuyển shipment sang `DELIVERED`, ghi thời điểm nhận và hoàn tất bàn giao thu hoạch.
-- Gọi lại API cho shipment đã xác nhận sẽ trả lại bản ghi hiện có thay vì tạo xác nhận trùng.
-- Staff không thể tự chuyển shipment thu hoạch sang `DELIVERED` qua API cập nhật status.
+- Dùng cho shipment thu hoạch đang ở `SHIPPED`.
+- Hệ thống ghi `DELIVERED` và `delivered_at`, hoàn tất yêu cầu nhận và phiên trồng, giải phóng các khay để vệ sinh, và cập nhật đơn hàng theo điều kiện hiện có trong cùng giao dịch.
+- Gọi lại API cho shipment đã xác nhận trả `409`.
 
 ```powershell
 curl.exe -X PATCH "$BASE_URL/api/shipments/55/confirm-received" `
@@ -344,7 +351,7 @@ Chỉ tạo thủ công shipment cho đơn không có cultivation session. Shipm
 **`PATCH /api/shipments/{id}/status`**
 
 - Không còn nhận `DELIVERED` hoặc `deliveredAt`; khách hàng phải xác nhận nhận hàng qua endpoint `confirm-received`.
-- Shipment gắn với cultivation session giữ `PENDING` chờ khách xác nhận; không thể chuyển sang `SHIPPED`/`IN_TRANSIT` qua API này.
+- Với shipment thu hoạch, nhân viên dùng endpoint `details` để chuyển sang `SHIPPED`. Endpoint `status` hỗ trợ hủy và hoàn hàng theo các quy tắc hiện có.
 - Với đơn không có cultivation session, staff vẫn có thể cập nhật các trạng thái vận chuyển được hỗ trợ.
 
 **`GET /api/shipments/admin`** và **`GET /api/shipments/orders/{orderId}`**

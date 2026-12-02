@@ -15,6 +15,52 @@ function getSafeErrorDetail(error) {
     .slice(0, 160);
 }
 
+async function readResponseBodySnippet(response, maxBytes = 12000) {
+  if (!response.body) return '';
+
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (size < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunkLength = Math.min(value.byteLength, maxBytes - size);
+      chunks.push(Buffer.from(value.subarray(0, chunkLength)));
+      size += chunkLength;
+      if (chunkLength < value.byteLength || size >= maxBytes) {
+        try {
+          await reader.cancel();
+        } catch (error) {
+          console.error(
+            'Unable to cancel Imou snapshot error response stream:',
+            getSafeErrorDetail(error),
+          );
+        }
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, size).toString('utf8');
+}
+
+function sanitizeResponseBody(body) {
+  return body
+    .replace(/https?:\/\/[^\s<>"']+/gi, '[remote URL]')
+    .replace(
+      /<(OSSAccessKeyId|AccessKeyId|Signature|Token|Secret)>[^<]*<\/\1>/gi,
+      '<$1>[redacted]</$1>',
+    )
+    .replace(
+      /\b(OSSAccessKeyId|AccessKeyId|Signature|Token|Secret|api_key|api_secret)\b\s*[:=]\s*[^<\s,]+/gi,
+      '$1=[redacted]',
+    )
+    .replace(/[\r\n]/g, ' ')
+    .slice(0, 3000);
+}
+
 function uploadImageBuffer(file, folder, includeUploadErrorDetail) {
   if (!file) return null;
 
@@ -120,7 +166,33 @@ async function uploadRemoteImage(imageUrl, folder) {
   }
 
   if (!response.ok) {
-    throw new AppError(`Imou snapshot download failed (HTTP ${response.status})`, 502);
+    let rawResponseBody = '';
+    let responseBody = '';
+    try {
+      rawResponseBody = await readResponseBodySnippet(response);
+      responseBody = sanitizeResponseBody(rawResponseBody);
+    } catch (error) {
+      responseBody = `[unable to read response body: ${getSafeErrorDetail(error)}]`;
+    }
+    const ossCodeMatch = rawResponseBody.match(/<Code>\s*([^<]+?)\s*<\/Code>/i);
+    const ossCode = ossCodeMatch ? ossCodeMatch[1] : null;
+    console.error('Imou snapshot download failed:', {
+      hostname: url.hostname,
+      status: response.status,
+      statusText: response.statusText,
+      responseBody,
+      contentType: response.headers.get('content-type'),
+      server: response.headers.get('server'),
+      via: response.headers.get('via'),
+      ossRequestId: response.headers.get('x-oss-request-id'),
+      ossErrorCode: response.headers.get('x-oss-ec'),
+    });
+    const error = new AppError(
+      `Imou snapshot download failed (HTTP ${response.status})`,
+      502,
+    );
+    if (ossCode) error.ossCode = ossCode;
+    throw error;
   }
   if (!(response.headers.get('content-type') || '').toLowerCase().startsWith('image/')) {
     throw new AppError('Imou cloud returned a non-image snapshot', 502);

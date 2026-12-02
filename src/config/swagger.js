@@ -178,6 +178,13 @@ const options = {
             status: { type: 'string', enum: ['ACTIVE', 'INACTIVE', 'BLOCKED'], example: 'BLOCKED' },
           },
         },
+        UpdateUserRoleRequest: {
+          type: 'object',
+          required: ['roleId'],
+          properties: {
+            roleId: { type: 'integer', minimum: 1, example: 2 },
+          },
+        },
         MushroomType: {
           type: 'object',
           properties: {

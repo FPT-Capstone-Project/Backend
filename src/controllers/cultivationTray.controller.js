@@ -28,6 +28,12 @@ async function generateMissingQrTokens(req, res) {
   res.json({ message: 'QR tokens generated for trays that were missing them', data });
 }
 
+async function regenerateQrToken(req, res) {
+  const data = await cultivationTrayService.regenerateCultivationTrayQrToken(req.params.id, req.user);
+  res.set('Cache-Control', 'private, no-store')
+    .json({ message: 'A new QR token was generated for the cultivation tray', data });
+}
+
 async function scanQr(req, res) {
   const qrToken = req.body?.qrToken ?? req.body?.qr_token;
   res.json({ data: await cultivationTrayService.getCultivationTrayByQrToken(qrToken) });
@@ -60,6 +66,7 @@ module.exports = {
   create,
   getQrImage,
   generateMissingQrTokens,
+  regenerateQrToken,
   scanQr,
   completeSanitationByQrPath,
   update,

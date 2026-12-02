@@ -82,6 +82,15 @@ test('tray QR APIs create, backfill, render and scan tokens with current session
     const token = (await db.query('SELECT qr_token FROM cultivation_trays WHERE tray_id=$1', [created.tray_id])).rows[0].qr_token;
     assert.match(token, /^[0-9a-f]{64}$/);
 
+    assert.equal((await request(`/${created.tray_id}/qr/regenerate`, 3, { method: 'POST' })).status, 403);
+    const regenerateResponse = await request(`/${created.tray_id}/qr/regenerate`, 1, { method: 'POST' });
+    assert.equal(regenerateResponse.status, 200);
+    assert.equal(regenerateResponse.headers.get('cache-control'), 'private, no-store');
+    const regenerated = (await regenerateResponse.json()).data;
+    assert.equal(regenerated.tray_id, created.tray_id);
+    assert.match(regenerated.qr_token, /^[0-9a-f]{64}$/);
+    assert.notEqual(regenerated.qr_token, token);
+
     const imageResponse = await request(`/${created.tray_id}/qr`, 1);
     assert.equal(imageResponse.status, 200);
     assert.match(imageResponse.headers.get('content-type'), /image\/png/);
@@ -94,7 +103,7 @@ test('tray QR APIs create, backfill, render and scan tokens with current session
     `);
     const scanResponse = await request('/qr/scan', 1, {
       method: 'POST',
-      body: JSON.stringify({ qrToken: token }),
+      body: JSON.stringify({ qrToken: regenerated.qr_token }),
     });
     assert.equal(scanResponse.status, 200);
     const scanned = (await scanResponse.json()).data;
@@ -105,6 +114,10 @@ test('tray QR APIs create, backfill, render and scan tokens with current session
     assert.equal((await request('/qr/scan', 1, {
       method: 'POST', body: JSON.stringify({ qrToken: 'unknown-token' }),
     })).status, 404);
+    assert.equal((await request('/qr/scan', 1, {
+      method: 'POST', body: JSON.stringify({ qrToken: token }),
+    })).status, 404);
+    assert.equal((await request('/999/qr/regenerate', 1, { method: 'POST' })).status, 404);
     assert.equal((await request('/qr/backfill', 3, { method: 'POST' })).status, 403);
 
     const backfillResponse = await request('/qr/backfill', 1, { method: 'POST' });

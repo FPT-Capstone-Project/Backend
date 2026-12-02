@@ -3,6 +3,7 @@ const cameraService = require('./camera.service');
 const cloudinaryService = require('./cloudinary.service');
 const cultivationRealtime = require('./cultivationRealtime.service');
 const AppError = require('../utils/app-error');
+const env = require('../config/env');
 const { parsePagination } = require('../utils/pagination');
 
 const VALID_LOG_STATUSES = ['PROCESSING', 'SUCCESS', 'PARTIAL_SUCCESS', 'FAILED'];
@@ -150,12 +151,20 @@ async function failCapture(logId, error, details = {}) {
   });
 }
 
-async function testCapture(rawCameraId, inspectedBy) {
+async function captureAndCreateInspections(rawCameraId, inspectedBy, scheduledAt, skipDuplicate) {
   const cameraId = parseId(rawCameraId, 'cameraId');
-  const userId = parseId(inspectedBy, 'userId');
   const camera = await requireActiveCamera(cameraId);
-  const log = await model.createCaptureLog(cameraId, new Date());
+  const log = await model.createCaptureLog(cameraId, scheduledAt);
+  if (!log && skipDuplicate) return { skipped: true };
   if (!log) throw new AppError('Unable to create automatic capture log', 500);
+
+  let userId;
+  try {
+    userId = parseId(inspectedBy, 'userId');
+  } catch (error) {
+    await failCapture(log.log_id, error);
+    throw error;
+  }
 
   let snapshot;
   try {
@@ -272,6 +281,23 @@ async function testCapture(rawCameraId, inspectedBy) {
   };
 }
 
+async function testCapture(rawCameraId, inspectedBy) {
+  return captureAndCreateInspections(rawCameraId, inspectedBy, new Date(), false);
+}
+
+async function captureScheduled(
+  rawCameraId,
+  scheduledAt,
+  inspectedBy = env.autoCaptureInspectedByUserId,
+) {
+  return captureAndCreateInspections(
+    rawCameraId,
+    inspectedBy,
+    scheduledAt,
+    true,
+  );
+}
+
 module.exports = {
   getConfigs,
   getConfig,
@@ -280,4 +306,5 @@ module.exports = {
   getLog,
   getCameraTrays,
   testCapture,
+  captureScheduled,
 };

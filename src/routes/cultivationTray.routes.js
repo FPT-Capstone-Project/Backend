@@ -69,6 +69,29 @@ router.post('/qr/backfill', authenticate, authorizeRoles(1, 2), cultivationTrayC
 
 /**
  * @openapi
+ * /api/cultivation-trays/{id}/qr/regenerate:
+ *   post:
+ *     tags: [Cultivation Trays]
+ *     summary: Generate a new QR token for one tray
+ *     description: Admin and Farm Operator only. Replaces the tray's current token, so QR codes containing the old token stop working.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer, minimum: 1 }
+ *     responses:
+ *       200: { description: New QR token, data contains tray_id and qr_token }
+ *       400: { description: Invalid tray ID }
+ *       401: { description: Authentication required }
+ *       403: { description: Staff role required }
+ *       404: { description: Tray not found }
+ *       409: { description: Could not generate a unique QR token }
+ */
+router.post('/:id/qr/regenerate', authenticate, authorizeRoles(1, 2), cultivationTrayController.regenerateQrToken);
+
+/**
+ * @openapi
  * /api/cultivation-trays/qr/scan:
  *   post:
  *     tags: [Cultivation Trays]

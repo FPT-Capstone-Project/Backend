@@ -62,6 +62,8 @@ function loadSnapshotService() {
   return {
     calls,
     service: require('../src/services/camera.service'),
+    imouService: require.cache[modulePaths[1]].exports,
+    cloudinaryService: require.cache[modulePaths[2]].exports,
     restore: () => {
       modulePaths.forEach((modulePath) => {
         delete require.cache[modulePath];
@@ -116,6 +118,62 @@ test('captures an active camera snapshot and uploads it to Cloudinary', async ()
     );
     assert.equal(typeof snapshot.capturedAt, 'string');
   } finally {
+    restore();
+  }
+});
+
+test('retries the same Imou snapshot URL when OSS reports NoSuchKey', async () => {
+  const { service, calls, imouService, cloudinaryService, restore } = loadSnapshotService();
+  const originalConsoleError = console.error;
+  let uploadAttempts = 0;
+  console.error = () => {};
+  imouService.captureSnapshot = async (...args) => {
+    calls.push(['captureSnapshot', ...args]);
+    return { url: 'https://snapshot.example/image.jpg' };
+  };
+  cloudinaryService.uploadRemoteImage = async (...args) => {
+    calls.push(['uploadRemoteImage', ...args]);
+    uploadAttempts += 1;
+    if (uploadAttempts === 1) {
+      const error = new Error('Imou snapshot download failed (HTTP 404)');
+      error.ossCode = 'NoSuchKey';
+      throw error;
+    }
+    return 'https://res.cloudinary.com/test/image/upload/snapshot.jpg';
+  };
+
+  try {
+    const snapshot = await service.captureSnapshot(5, '2');
+    assert.deepEqual(calls, [
+      ['captureSnapshot', 'device-123', '2'],
+      ['uploadRemoteImage', 'https://snapshot.example/image.jpg', 'camera-snapshots'],
+      ['uploadRemoteImage', 'https://snapshot.example/image.jpg', 'camera-snapshots'],
+    ]);
+    assert.equal(snapshot.snapshotUrl, 'https://res.cloudinary.com/test/image/upload/snapshot.jpg');
+  } finally {
+    console.error = originalConsoleError;
+    restore();
+  }
+});
+
+test('does not retry snapshot failures other than OSS NoSuchKey', async () => {
+  const { service, calls, cloudinaryService, restore } = loadSnapshotService();
+  const originalConsoleError = console.error;
+  const failure = new Error('Cloudinary upload failed');
+  console.error = () => {};
+  cloudinaryService.uploadRemoteImage = async (...args) => {
+    calls.push(['uploadRemoteImage', ...args]);
+    throw failure;
+  };
+
+  try {
+    await assert.rejects(() => service.captureSnapshot(5, '2'), failure);
+    assert.deepEqual(calls, [
+      ['captureSnapshot', 'device-123', '2'],
+      ['uploadRemoteImage', 'https://snapshot.example/image.jpg', 'camera-snapshots'],
+    ]);
+  } finally {
+    console.error = originalConsoleError;
     restore();
   }
 });

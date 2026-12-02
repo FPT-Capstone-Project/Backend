@@ -18,7 +18,7 @@ test('harvest complaint ownership, delivery eligibility, replies and resolution'
       CREATE TABLE shipments (shipment_id INT PRIMARY KEY, order_id INT, status TEXT, delivered_at TIMESTAMPTZ);
       CREATE TABLE order_items (order_item_id INT PRIMARY KEY, order_id INT);
       CREATE TABLE cultivation_sessions (session_id INT PRIMARY KEY, order_item_id INT);
-      CREATE TABLE harvest_requests (session_id INT, harvest_method TEXT);
+      CREATE TABLE harvest_requests (session_id INT, harvest_method TEXT, status TEXT, completed_at TIMESTAMPTZ);
       CREATE TABLE complaints (complaint_id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
         shipment_id INT UNIQUE REFERENCES shipments, customer_id INT, complaint_type VARCHAR(100),
         description TEXT, image_urls JSONB DEFAULT '[]', status VARCHAR(30) DEFAULT 'PENDING', assigned_to INT,
@@ -33,7 +33,7 @@ test('harvest complaint ownership, delivery eligibility, replies and resolution'
       INSERT INTO shipments VALUES (1,1,'DELIVERED'), (2,1,'PENDING');
       INSERT INTO order_items VALUES (1,1);
       INSERT INTO cultivation_sessions VALUES (1,1);
-      INSERT INTO harvest_requests VALUES (1,'DELIVERY');
+      INSERT INTO harvest_requests (session_id, harvest_method) VALUES (1,'DELIVERY');
     `);
     await db.exec(require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/034_harvest_delivery_complaints.sql'), 'utf8'));
     await db.exec(require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/035_complaints_reference_orders.sql'), 'utf8'));
@@ -56,6 +56,18 @@ test('harvest complaint ownership, delivery eligibility, replies and resolution'
     await db.query("UPDATE shipments SET status = 'DELIVERED', delivered_at = NOW() - INTERVAL '3 days' WHERE shipment_id = 2");
     await db.query("UPDATE harvest_requests SET harvest_method = 'PICKUP'");
     await assert.rejects(model.create(data, owner, upload), { statusCode: 409 });
+    await db.query("UPDATE harvest_requests SET status = 'SCHEDULED', completed_at = NOW()");
+    await assert.rejects(model.create(data, owner, upload), { statusCode: 409 });
+    await db.query("UPDATE harvest_requests SET status = 'COMPLETED', completed_at = NOW() - INTERVAL '3 days'");
+    await assert.rejects(model.create(data, owner, upload), { statusCode: 409 });
+    await db.query("UPDATE harvest_requests SET completed_at = NOW() + INTERVAL '1 day'");
+    await assert.rejects(model.create(data, owner, upload), { statusCode: 409 });
+    await db.query("UPDATE harvest_requests SET completed_at = NOW()");
+    const pickupComplaint = await model.create(data, owner, async () => []);
+    assert.equal(pickupComplaint.order_id, 1);
+    await assert.rejects(model.create(data, owner, upload), { statusCode: 409 });
+    await db.query('DELETE FROM complaints');
+    await db.query('DELETE FROM notifications');
     await db.query("UPDATE harvest_requests SET harvest_method = 'DELIVERY'");
     await assert.rejects(model.create(data, owner, upload), { statusCode: 409 });
     await db.query("UPDATE shipments SET delivered_at = NOW() WHERE shipment_id = 2");

@@ -133,7 +133,7 @@ router.post('/:id/yield', adminOrFarmOperator, harvestController.recordYield);
  *   post:
  *     tags: [Harvests]
  *     summary: Complete an in-progress harvest after yield is recorded
- *     description: Completes only the harvest. The session stays HARVESTING until handover is confirmed through the harvest request complete API.
+ *     description: PICKUP completes the handover and session immediately. DELIVERY creates one PENDING shipment and keeps the session HARVESTING until the customer confirms receipt of the shipped order.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path
@@ -141,7 +141,7 @@ router.post('/:id/yield', adminOrFarmOperator, harvestController.recordYield);
  *         required: true
  *         schema: { type: integer, minimum: 1 }
  *     responses:
- *       200: { description: Harvest completed; customer handover is still required }
+ *       200: { description: Harvest completed and the receiving method applied }
  *       400: { description: Invalid harvest ID }
  *       401: { description: Missing or invalid JWT token }
  *       403: { description: Admin or Farm Operator role required }

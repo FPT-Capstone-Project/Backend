@@ -213,4 +213,48 @@ router.get('/:userId', adminOnly, userController.getById);
  */
 router.patch('/:userId/status', adminOnly, userController.updateStatus);
 
+/**
+ * @openapi
+ * /api/users/{userId}/role:
+ *   patch:
+ *     tags: [Users]
+ *     summary: Update a user account role
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: userId
+ *         required: true
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             $ref: '#/components/schemas/UpdateUserRoleRequest'
+ *     responses:
+ *       200:
+ *         description: User role updated successfully
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 message:
+ *                   type: string
+ *                 data:
+ *                   $ref: '#/components/schemas/UserAccountDetail'
+ *       400:
+ *         description: Invalid user ID or role ID, or role does not exist
+ *       401:
+ *         description: Missing or invalid JWT token
+ *       403:
+ *         description: Admin role is required
+ *       404:
+ *         description: User not found
+ */
+router.patch('/:userId/role', adminOnly, userController.updateRole);
+
 module.exports = router;
