@@ -50,7 +50,12 @@ async function create(data, actor, uploadImages) {
          SELECT 1 FROM harvest_requests hr JOIN cultivation_sessions s USING (session_id)
          JOIN order_items oi USING (order_item_id)
          WHERE oi.order_id = o.order_id AND hr.harvest_method = 'DELIVERY'
-       ) AS harvest_delivery
+       ) AS harvest_delivery,
+       (SELECT MAX(hr.completed_at)
+        FROM harvest_requests hr JOIN cultivation_sessions s USING (session_id)
+        JOIN order_items oi USING (order_item_id)
+        WHERE oi.order_id = o.order_id AND hr.harvest_method = 'PICKUP'
+          AND hr.status = 'COMPLETED' AND hr.completed_at <= CURRENT_TIMESTAMP) AS pickup_completed_at
        FROM orders o WHERE o.order_id = $1 AND o.user_id = $2 FOR UPDATE OF o`,
       [data.orderId, actor.user_id]);
     const order = rows[0];
@@ -61,12 +66,13 @@ async function create(data, actor, uploadImages) {
     const deliveredAt = shipment.rows[0]?.delivered_at
       ? new Date(shipment.rows[0].delivered_at).getTime()
       : Number.NaN;
-    const complaintDeadline = Number.isFinite(deliveredAt)
-      ? deliveredAt + (2 * 24 * 60 * 60 * 1000)
-      : 0;
-    if (!order.harvest_delivery || shipment.rows[0]?.status !== 'DELIVERED'
-      || complaintDeadline < Date.now()) {
-      throw new AppError('Only delivered harvested mushroom shipments can be complained about', 409);
+    const pickupAt = order.pickup_completed_at ? new Date(order.pickup_completed_at).getTime() : Number.NaN;
+    const now = Date.now();
+    const withinWindow = (time) => Number.isFinite(time) && time <= now && now - time <= 2 * 24 * 60 * 60 * 1000;
+    const eligibleDelivery = order.harvest_delivery && shipment.rows[0]?.status === 'DELIVERED'
+      && withinWindow(deliveredAt);
+    if (!eligibleDelivery && !withinWindow(pickupAt)) {
+      throw new AppError('Only completed harvest handovers within two days can be complained about', 409);
     }
     const existing = await client.query('SELECT complaint_id FROM complaints WHERE order_id = $1', [data.orderId]);
     if (existing.rows.length) throw new AppError('Order already has a complaint', 409);
