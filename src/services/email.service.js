@@ -1,4 +1,5 @@
 const nodemailer = require('nodemailer');
+const addressparser = require('nodemailer/lib/addressparser');
 const env = require('../config/env');
 
 const otpMessages = {
@@ -192,6 +193,10 @@ async function sendOutboxEmail(email) {
     throw Object.assign(new Error('Invalid recipient'), { code: 'INVALID_RECIPIENT' });
   }
   validateSmtp();
+  const senders = addressparser(env.smtpFrom);
+  if (senders.length !== 1 || !senders[0].address) {
+    throw Object.assign(new Error('SMTP_FROM must contain one mailbox'), { code: 'SMTP_CONFIGURATION' });
+  }
 
   const format = email.email_type === 'PAYMENT_PAID' ? paymentEmail : harvestReadyEmail;
   const { subject, paragraphs } = format(email.payload);
@@ -209,8 +214,8 @@ async function sendOutboxEmail(email) {
   return createSmtpTransport({
     connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 30_000,
   }).sendMail({
-    from: { name: 'SmartMush', address: env.smtpFrom },
-    to: { address: recipient, name: '' },
+    from: { name: 'SmartMush', address: senders[0].address },
+    to: recipient,
     subject,
     text,
     html,
