@@ -170,7 +170,7 @@ function isConflictOrInputError(error) {
   return [400, 404, 409].includes(error?.statusCode);
 }
 
-test('daily tray histories use session growth progress recorded at each inspection time', async () => {
+test('both histories prefer the inspection stage and fall back to session progress at inspection time', async () => {
   const db = await setupDatabase();
   try {
     const model = loadModel(db);
@@ -183,10 +183,10 @@ test('daily tray histories use session growth progress recorded at each inspecti
         (1, 'PINNING', 25, '2026-10-01T08:00:00Z'),
         (1, 'YOUNG_FRUITING', 60, '2026-10-03T08:00:00Z');
       INSERT INTO cultivation_inspections
-        (session_tray_id, inspected_by, inspection_date, tray_condition)
+        (session_tray_id, inspected_by, inspection_date, tray_condition, growth_status)
       VALUES
-        (${assignment.session_tray_id}, 1, '2026-10-02T08:00:00Z', 'First check'),
-        (${assignment.session_tray_id}, 1, '2026-10-04T08:00:00Z', 'Second check');
+        (${assignment.session_tray_id}, 1, '2026-10-02T08:00:00Z', 'First check', NULL),
+        (${assignment.session_tray_id}, 1, '2026-10-04T08:00:00Z', 'Second check', 'MATURATION');
     `);
 
     const sessionHistory = await model.findDailyInspectionHistoryForAdmin(1, { limit: 10, offset: 0 });
@@ -195,7 +195,7 @@ test('daily tray histories use session growth progress recorded at each inspecti
     for (const inspections of [sessionHistory.inspections, trayHistory.inspections]) {
       assert.deepEqual(
         inspections.map(({ growthStage, growthProgress }) => [growthStage, Number(growthProgress)]),
-        [['YOUNG_FRUITING', 60], ['PINNING', 25]],
+        [['MATURATION', 60], ['PINNING', 25]],
       );
     }
   } finally {
