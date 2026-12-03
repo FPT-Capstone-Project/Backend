@@ -28,9 +28,6 @@ test('WF-04 routes enforce staff harvest access and authenticated receiving owne
   require.cache[harvestControllerPath] = {
     exports: {
       create: handler('createHarvest'),
-      start: handler('startHarvest'),
-      recordYield: handler('recordYield'),
-      complete: handler('completeHarvest'),
       getById: handler('getHarvest'),
       adminList: handler('listHarvests'),
     },
@@ -41,7 +38,6 @@ test('WF-04 routes enforce staff harvest access and authenticated receiving owne
       adminList: handler('listRequests'),
       create: handler('createRequest'),
       update: handler('updateRequest'),
-      complete: handler('completeRequest'),
     },
   };
   require.cache[orderControllerPath] = {
@@ -70,7 +66,7 @@ test('WF-04 routes enforce staff harvest access and authenticated receiving owne
 
   try {
     const env = require('../src/config/env');
-    const operatorToken = jwt.sign({ sub: '1' }, env.jwtSecret);
+    const operatorToken = jwt.sign({ sub: '2' }, env.jwtSecret);
     const customerToken = jwt.sign({ sub: '3' }, env.jwtSecret);
     const headers = (token) => ({ authorization: `Bearer ${token}`, 'content-type': 'application/json' });
 
@@ -92,10 +88,18 @@ test('WF-04 routes enforce staff harvest access and authenticated receiving owne
     });
     assert.equal(forbiddenCreate.status, 403);
 
-    const yieldResponse = await fetch(`http://127.0.0.1:${server.address().port}/api/harvests/8/yield`, {
-      method: 'POST', headers: headers(operatorToken), body: JSON.stringify({ totalWeightKg: 1 }),
-    });
-    assert.equal(yieldResponse.status, 204);
+    for (const path of ['harvests/8/start', 'harvests/8/yield', 'harvests/8/complete', 'harvest-requests/8/complete']) {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/${path}`, {
+        method: 'POST', headers: headers(operatorToken), body: '{}',
+      });
+      assert.equal(response.status, 404);
+    }
+
+    for (const path of ['harvests/admin', 'harvests/8']) {
+      const url = `http://127.0.0.1:${server.address().port}/api/${path}`;
+      assert.equal((await fetch(url, { headers: headers(operatorToken) })).status, 204);
+      assert.equal((await fetch(url, { headers: headers(customerToken) })).status, 403);
+    }
 
     const requestCreated = await fetch(`http://127.0.0.1:${server.address().port}/api/harvest-requests`, {
       method: 'POST', headers: headers(customerToken), body: JSON.stringify({ sessionId: 15, harvestMethod: 'PICKUP' }),
@@ -113,6 +117,11 @@ test('WF-04 routes enforce staff harvest access and authenticated receiving owne
       { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ harvestMethod: 'DELIVERY' }) },
     );
     assert.equal(requestUnauthenticated.status, 401);
+    const unsupportedRole = jwt.sign({ sub: '4' }, env.jwtSecret);
+    assert.equal((await fetch(
+      `http://127.0.0.1:${server.address().port}/api/harvest-requests/4`,
+      { method: 'PATCH', headers: headers(unsupportedRole), body: JSON.stringify({ harvestMethod: 'DELIVERY' }) },
+    )).status, 403);
 
     const history = await fetch(
       `http://127.0.0.1:${server.address().port}/api/orders/12/harvest-history`,
@@ -126,11 +135,31 @@ test('WF-04 routes enforce staff harvest access and authenticated receiving owne
     assert.equal(forbiddenHistory.status, 403);
 
     assert.deepEqual(calls.map((call) => call.name), [
-      'listRequests', 'listRequests', 'createHarvest', 'recordYield', 'createRequest', 'harvestHistory',
+      'listRequests', 'listRequests', 'createHarvest', 'listHarvests', 'getHarvest', 'createRequest', 'harvestHistory',
     ]);
     assert.equal(calls[0].user.role_id, 1);
-    assert.equal(calls[4].user.role_id, 3);
+    assert.equal(calls[5].user.role_id, 3);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('Swagger exposes the four fulfillment switch examples for PATCH', () => {
+  const swagger = require('../src/config/swagger');
+  const { schema, examples } = swagger.paths['/api/harvest-requests/{id}'].patch.requestBody.content['application/json'];
+  assert.deepEqual(schema.required, ['harvestMethod']);
+  assert.deepEqual(Object.keys(examples), [
+    'customerPickupToDelivery', 'customerDeliveryToPickup', 'staffPickupToDelivery', 'staffDeliveryToPickup',
+  ]);
+  for (const [key, example] of Object.entries(examples)) {
+    assert.ok(example.summary);
+    assert.ok(example.value.customerNote);
+    if (key.endsWith('ToDelivery')) {
+      assert.equal(example.value.harvestMethod, 'DELIVERY');
+      assert.equal(example.value.deliveryAddress, '123 Nguyen Trai, District 5, Ho Chi Minh City');
+    } else {
+      assert.equal(example.value.harvestMethod, 'PICKUP');
+      assert.equal(example.value.scheduledAt, '2026-12-05T09:00:00+07:00');
+    }
   }
 });

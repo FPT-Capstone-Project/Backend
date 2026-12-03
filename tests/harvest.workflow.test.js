@@ -4,13 +4,16 @@ const { PGlite } = require('@electric-sql/pglite');
 const migration = require('node:fs').readFileSync('migrations/037_harvest_workflow_v2.sql', 'utf8');
 const pendingDeliveryMigration = require('node:fs').readFileSync('migrations/038_pending_harvest_delivery_confirmation.sql', 'utf8');
 
+const lifecycleMigration = require('node:fs').readFileSync('migrations/041_decouple_harvest_and_shipment.sql', 'utf8');
+const shipmentHistoryMigration = require('node:fs').readFileSync('migrations/042_keep_cancelled_shipment_history.sql', 'utf8');
+
 function nextPickup(days = 1) {
   const date = new Date(Date.now() + 7 * 3600000);
   date.setUTCDate(date.getUTCDate() + days);
   return `${date.toISOString().slice(0, 10)}T09:00:00+07:00`;
 }
 
-async function setupDatabase({ migrate = true } = {}) {
+async function setupDatabase({ migrate = true, decouple = true } = {}) {
   const db = new PGlite();
   await db.exec(`
     CREATE TABLE users (
@@ -116,7 +119,8 @@ async function setupDatabase({ migrate = true } = {}) {
       (1, 'Farm Operator', '0900000001', 2, 'ACTIVE'),
       (2, 'Second Farm Operator', '0900000002', 2, 'ACTIVE'),
       (3, 'Customer', '0900000003', 3, 'ACTIVE'),
-      (4, 'Inactive Farm Operator', '0900000004', 2, 'INACTIVE');
+      (4, 'Inactive Farm Operator', '0900000004', 2, 'INACTIVE'),
+      (5, 'Admin', '0900000005', 1, 'ACTIVE');
     INSERT INTO mushroom_types (mushroom_type_id, name) VALUES (1, 'Oyster Mushroom');
     INSERT INTO orders (order_id, user_id, status) VALUES (1, 3, 'PROCESSING'), (2, 3, 'PROCESSING'), (3, 3, 'PROCESSING');
     INSERT INTO order_items (order_item_id, order_id) VALUES (1, 1), (2, 2), (3, 3), (4, 1);
@@ -130,7 +134,13 @@ async function setupDatabase({ migrate = true } = {}) {
     INSERT INTO cultivation_session_trays (session_id, tray_id, status) VALUES (1, 1, 'ACTIVE');
   `);
   await db.exec(require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/029_harvest_request_delivery_address.sql'), 'utf8'));
-  if (migrate) await db.exec(migration);
+  if (migrate) {
+    await db.exec(migration);
+    if (decouple) {
+      await db.exec(lifecycleMigration);
+      await db.exec(shipmentHistoryMigration);
+    }
+  }
   return db;
 }
 
@@ -228,154 +238,156 @@ test('customer receiving selections and method changes notify all active farm op
   }
 });
 
-test('WF-04 creates one harvest, records yield, completes the session, and preserves trays for WF-05', async () => {
+test('pickup completes cultivation and converts to delivery exactly once', async () => {
   const db = await setupDatabase();
   try {
-    const { harvest, harvestRequest, harvestService } = loadModels(db);
-    const customer = { user_id: 3, role_id: 3 };
+    const { harvest, harvestRequest, harvestService, harvestRequestService, shipmentService } = loadModels(db);
+    const pickup = { harvestMethod: 'PICKUP', scheduledAt: nextPickup(), customerNote: 'Bring a basket' };
+    const request = await harvestRequest.create(1, pickup, customer);
+    const completed = await harvestService.createHarvest({ sessionId: 1, ...weights }, 1);
+    assert.equal(completed.status, 'COMPLETED');
+    assert.equal(completed.quality_grade, null);
+    const detail = await harvest.findById(completed.harvest_id);
+    assert.equal(detail.harvest_method, 'PICKUP');
+    assert.equal(detail.cultivation_status, 'COMPLETED');
+    assert.equal(detail.harvest_request_status, 'COMPLETED');
+    assert.ok(detail.completed_at);
+    assert.equal(detail.confirmed_at, null);
+    assert.equal((await harvest.findAllForAdmin({ status: 'COMPLETED', orderId: 1 })).total, 1);
+    assert.equal((await harvest.findOrderHistory(1)).harvests[0].harvest.harvest_method, 'PICKUP');
+    assert.deepEqual((await db.query(`
+      SELECT st.status AS assignment, t.status AS tray
+      FROM cultivation_session_trays st JOIN cultivation_trays t USING (tray_id) WHERE st.session_id = 1
+    `)).rows, [{ assignment: 'RELEASED', tray: 'MAINTENANCE' }]);
+    assert.equal((await db.query('SELECT * FROM shipments')).rows.length, 0);
+    await assert.rejects(harvestService.createHarvest({ sessionId: 1, ...weights }, 1), { statusCode: 409 });
 
-    await assert.rejects(
-      () => harvest.create(3),
-      { statusCode: 409, message: 'Cultivation session must be harvest ready before creating a harvest' },
+    const change = (data = delivery, actor = operator) => harvestRequestService.updateHarvestRequest(
+      request.harvest_request_id, data, actor,
     );
+    await assert.rejects(change(delivery, customer), { statusCode: 403 });
+    await assert.rejects(change(delivery, { user_id: 4, role_id: 3 }), { statusCode: 403 });
+    await db.exec("UPDATE users SET phone = 'invalid', address = NULL WHERE user_id = 3");
+    await assert.rejects(change({ harvestMethod: 'DELIVERY' }), { statusCode: 400 });
+    await assert.rejects(change(), { statusCode: 400 });
+    await db.exec("UPDATE users SET phone = '0900000003' WHERE user_id = 3");
+    const snapshot = () => db.query(`SELECT row_to_json(s) AS session, row_to_json(o) AS sale,
+      row_to_json(h) AS harvest FROM cultivation_sessions s JOIN orders o USING (order_id)
+      JOIN harvests h USING (session_id) WHERE s.session_id = 1`);
+    const before = (await snapshot()).rows;
+    await db.exec("ALTER TABLE shipments ADD CONSTRAINT blocked_conversion CHECK (address <> 'Farm Road 1')");
+    await assert.rejects(change(), { code: '23514' });
+    assert.equal((await harvest.findById(completed.harvest_id)).harvest_method, 'PICKUP');
+    await db.exec('ALTER TABLE shipments DROP CONSTRAINT blocked_conversion');
+
+    const converted = await change();
+    assert.equal(converted.status, 'COMPLETED');
+    assert.equal(converted.harvest_method, 'DELIVERY');
+    assert.deepEqual(converted.completed_at, detail.completed_at);
+    await assert.rejects(change(), { statusCode: 409 });
+    await assert.rejects(shipmentService.createShipment({
+      orderId: 1, address: 'Other address', recipientName: 'Customer', recipientPhone: '0900000003',
+    }), { statusCode: 409 });
+    assert.deepEqual((await snapshot()).rows, before);
+    assert.deepEqual((await db.query('SELECT harvest_request_id, address, status FROM shipments')).rows, [
+      { harvest_request_id: request.harvest_request_id, address: delivery.deliveryAddress, status: 'PENDING' },
+    ]);
+
+    const second = await harvestRequest.create(2, pickup, customer);
+    await harvestService.createHarvest({ sessionId: 2, ...weights }, 1);
+    const pickupConfirmation = { harvestMethod: 'PICKUP', pickupReceived: true };
     await assert.rejects(
-      () => harvestRequest.create(1, {
-        harvestMethod: 'PICKUP',
-        scheduledAt: nextPickup(),
-      }, { user_id: 99, role_id: 3 }),
+      harvestRequestService.updateHarvestRequest(second.harvest_request_id, pickupConfirmation, customer),
       { statusCode: 403 },
     );
-
-    const request = await harvestRequest.create(1, {
-      harvestMethod: 'PICKUP',
-      scheduledAt: nextPickup(),
-      customerNote: 'Please prepare a basket.',
-    }, customer);
-    assert.equal(request.status, 'SCHEDULED');
-    assert.equal(
-      (await db.query(
-        `SELECT title FROM notifications
-         WHERE reference_type = 'CULTIVATION_SESSION' AND reference_id = 1`,
-      )).rows[0].title,
-      'Đã ghi nhận yêu cầu khách đến hái',
-    );
-    await assert.rejects(
-      () => harvestRequest.complete(request.harvest_request_id, customer),
-      { statusCode: 409, message: 'Harvest must be completed before handover' },
-    );
-
-    const planned = await harvest.create(1);
-    assert.equal(planned.status, 'PLANNED');
-    assert.equal(planned.session_id, 1);
-    await assert.rejects(() => harvest.create(1), { statusCode: 409 });
-
-    const started = await harvest.start(planned.harvest_id, 1);
-    assert.equal(started.status, 'IN_PROGRESS');
-    assert.equal(
-      (await db.query('SELECT status FROM cultivation_sessions WHERE session_id = 1')).rows[0].status,
-      'HARVESTING',
-    );
-    assert.equal(
-      (await db.query(
-        `SELECT COUNT(*)::int AS count FROM notifications
-         WHERE reference_type = 'CULTIVATION_SESSION' AND reference_id = 1
-           AND user_id = 3`,
-      )).rows[0].count,
-      2,
-    );
-    await assert.rejects(() => harvest.start(planned.harvest_id, 1), { statusCode: 409 });
-    await assert.rejects(() => harvest.complete(planned.harvest_id, 1), {
-      statusCode: 409,
-      message: 'Actual yield must be recorded before completing a harvest',
-    });
-    await assert.rejects(
-      () => harvestService.recordYield(planned.harvest_id, {
-        totalWeightKg: 2,
-        usableWeightKg: 1.5,
-        rejectedWeightKg: 0.1,
-      }, 1),
-      { statusCode: 400, message: 'usableWeightKg and rejectedWeightKg must equal totalWeightKg' },
-    );
-
-    await harvest.recordYield(planned.harvest_id, {
-      totalWeightKg: 5.2,
-      usableWeightKg: 4.8,
-      rejectedWeightKg: 0.4,
-      qualityGrade: 'A',
-      notes: 'Even development.',
-    }, 1);
-    const completed = await harvest.complete(planned.harvest_id, 1);
-    assert.equal(completed.status, 'COMPLETED');
-    assert.equal(
-      (await db.query(
-        `SELECT COUNT(*)::int AS count FROM notifications
-         WHERE reference_type = 'CULTIVATION_SESSION' AND reference_id = 1
-           AND user_id = 3`,
-      )).rows[0].count,
-      3,
-    );
-    assert.deepEqual(
-      (await db.query(`
-        SELECT s.status AS session_status, st.status AS assignment_status, t.status AS tray_status
-        FROM cultivation_sessions s
-        JOIN cultivation_session_trays st ON st.session_id = s.session_id
-        JOIN cultivation_trays t ON t.tray_id = st.tray_id
-        WHERE s.session_id = 1
-      `)).rows[0],
-      { session_status: 'COMPLETED', assignment_status: 'RELEASED', tray_status: 'MAINTENANCE' },
-    );
-    await assert.rejects(
-      () => harvest.recordYield(planned.harvest_id, {
-        totalWeightKg: 5.2,
-        usableWeightKg: 4.8,
-        rejectedWeightKg: 0.4,
-      }, 1),
-      { statusCode: 409 },
-    );
-
-    const pickupCompleted = await harvestRequest.complete(request.harvest_request_id, customer);
-    assert.equal(pickupCompleted.status, 'COMPLETED');
-    assert.equal(pickupCompleted.confirmed_by, 1);
-    assert.equal(
-      (await db.query(
-        `SELECT notification_type FROM notifications
-         WHERE reference_type = 'CULTIVATION_SESSION' AND reference_id = 1
-         ORDER BY notification_id DESC LIMIT 1`,
-      )).rows[0].notification_type,
-      'CULTIVATION_COMPLETED',
-    );
-    const after = (await db.query(`SELECT s.status, st.status AS assignment_status, t.status AS tray_status
-      FROM cultivation_sessions s JOIN cultivation_session_trays st USING(session_id)
-      JOIN cultivation_trays t USING(tray_id) WHERE s.session_id=1`)).rows[0];
-    assert.deepEqual(after, { status: 'COMPLETED', assignment_status: 'RELEASED', tray_status: 'MAINTENANCE' });
-    assert.equal((await db.query('SELECT status FROM orders WHERE order_id = 1')).rows[0].status, 'COMPLETED');
-    assert.equal((await harvest.complete(planned.harvest_id, 1)).status, 'COMPLETED');
-    assert.equal((await db.query('SELECT * FROM shipments')).rows.length, 0);
-    assert.equal((await db.query("SELECT * FROM notifications WHERE notification_type = 'CULTIVATION_COMPLETED'")).rows.length, 1);
-
-    const detail = await harvest.findById(planned.harvest_id);
-    assert.equal(detail.order_code, 'ORD-1');
-    assert.equal(detail.mushroom_type, 'Oyster Mushroom');
-    assert.equal(detail.harvest_method, 'PICKUP');
-    assert.equal(detail.customer_note, 'Please prepare a basket.');
-    assert.equal(Number(detail.total_weight_kg), 5.2);
-    const list = await harvest.findAllForAdmin({ status: 'COMPLETED', orderId: 1 });
-    assert.equal(list.total, 1);
-    assert.equal(list.harvests[0].harvest_id, planned.harvest_id);
-    const history = await harvest.findOrderHistory(1);
-    assert.equal(history.order_code, 'ORD-1');
-    assert.equal(history.harvests[0].harvest.status, 'COMPLETED');
-    assert.equal(Number(history.harvests[0].harvest.usable_weight_kg), 4.8);
-  } finally {
-    await db.close();
-  }
+    const received = await harvestRequestService.updateHarvestRequest(second.harvest_request_id, pickupConfirmation, operator);
+    assert.equal(received.confirmed_by, 1);
+    assert.ok(received.confirmed_at);
+    for (const actor of [operator, admin, customer]) {
+      await assert.rejects(
+        harvestRequestService.updateHarvestRequest(second.harvest_request_id, delivery, actor),
+        { statusCode: actor === customer ? 403 : 409 },
+      );
+    }
+  } finally { await db.close(); }
 });
-
 
 const customer = { user_id: 3, role_id: 3 };
 const operator = { user_id: 1, role_id: 2 };
+const admin = { user_id: 5, role_id: 1 };
 const delivery = { harvestMethod: 'DELIVERY', deliveryAddress: 'Farm Road 1' };
-const weights = { totalWeightKg: 5.2, usableWeightKg: 4.8, rejectedWeightKg: 0.4 };
+const weights = { totalWeightKg: 5.2, usableWeightKg: 4.8, rejectedWeightKg: 0.4, notes: '' };
+
+test('all authorized roles can switch in both directions until yield is submitted', async () => {
+  const db = await setupDatabase();
+  try {
+    const { harvestRequestService } = loadModels(db);
+    const pickup = { harvestMethod: 'PICKUP', scheduledAt: nextPickup() };
+    const request = await harvestRequestService.createHarvestRequest({ sessionId: 1, ...pickup }, customer);
+    const update = (data, actor) => harvestRequestService.updateHarvestRequest(request.harvest_request_id, data, actor);
+    await db.query(`INSERT INTO harvests (session_id, harvest_request_id, status) VALUES (1, $1, 'PLANNED')`,
+      [request.harvest_request_id]);
+    await db.exec("UPDATE cultivation_sessions SET harvest_ready_at = CURRENT_TIMESTAMP - INTERVAL '2 days' WHERE session_id = 1");
+    await assert.rejects(update({ ...delivery, roleId: 1, userId: 3 }, { role_id: 3, user_id: 4 }), { statusCode: 403 });
+    for (const actor of [customer, operator, admin]) {
+      assert.equal((await update(delivery, actor)).harvest_method, 'DELIVERY');
+      assert.equal((await update(pickup, actor)).harvest_method, 'PICKUP');
+    }
+    await db.exec("UPDATE harvests SET status = 'IN_PROGRESS'; UPDATE cultivation_sessions SET status = 'HARVESTING' WHERE session_id = 1");
+    assert.equal((await update(delivery, customer)).harvest_method, 'DELIVERY');
+    assert.equal((await update(pickup, customer)).harvest_method, 'PICKUP');
+    assert.equal((await db.query('SELECT * FROM shipments')).rows.length, 0);
+    await db.exec('UPDATE harvests SET total_weight_kg = 0, usable_weight_kg = 0, rejected_weight_kg = 0');
+    await assert.rejects(update(delivery, customer), { statusCode: 403, message: /after harvesting has been completed/ });
+  } finally { await db.close(); }
+});
+
+test('staff switch completed harvests both ways and preserve shipment history', async () => {
+  const db = await setupDatabase();
+  try {
+    const { harvestRequestService, harvestService, shipmentService } = loadModels(db);
+    const pickup = { harvestMethod: 'PICKUP', scheduledAt: nextPickup() };
+    const snapshots = () => db.query(`
+      SELECT row_to_json(h) AS harvest, row_to_json(s) AS session, row_to_json(o) AS sale
+      FROM harvests h JOIN cultivation_sessions s USING (session_id) JOIN orders o USING (order_id)
+      ORDER BY s.session_id`);
+    for (const [sessionId, actor] of [[1, admin], [2, operator]]) {
+      const request = await harvestRequestService.createHarvestRequest({ sessionId, ...delivery }, customer);
+      const change = (data, who = actor) => harvestRequestService.updateHarvestRequest(request.harvest_request_id, data, who);
+      await harvestService.createHarvest({ sessionId, ...weights }, operator.user_id);
+      const original = (await snapshots()).rows;
+      const shipments = async () => (await db.query(
+        'SELECT * FROM shipments WHERE order_id = $1 ORDER BY shipment_id', [sessionId],
+      )).rows;
+      const [pending] = await shipments();
+      await assert.rejects(change(pickup, customer), { statusCode: 403, message: /after harvesting has been completed/ });
+      assert.equal((await change(pickup)).status, 'COMPLETED');
+      assert.deepEqual(await shipments(), [{ ...pending, status: 'CANCELLED' }]);
+      assert.equal((await change(delivery)).status, 'COMPLETED');
+      await assert.rejects(change(delivery), { statusCode: 409 });
+      const [cancelled, replacement] = await shipments();
+      assert.equal(cancelled.harvest_request_id, request.harvest_request_id);
+      assert.equal(replacement.harvest_request_id, request.harvest_request_id);
+      assert.equal(replacement.status, 'PENDING');
+      await assert.rejects(db.query(`
+        INSERT INTO shipments (order_id, address, recipient_name, recipient_phone, harvest_request_id)
+        VALUES ($1, 'Road', 'Customer', '0900000003', $2)`, [sessionId, request.harvest_request_id]), { code: '23505' });
+
+      await shipmentService.updateShipmentDetails(replacement.shipment_id, { carrier: 'GHN', shippingFee: 0 }, operator);
+      await assert.rejects(change(pickup), { statusCode: 409, message: /after shipment handoff/ });
+      await db.query("UPDATE shipments SET status = 'IN_TRANSIT' WHERE shipment_id = $1", [replacement.shipment_id]);
+      await assert.rejects(change(pickup), { statusCode: 409 });
+      await db.query("UPDATE shipments SET status = 'PENDING' WHERE shipment_id = $1", [replacement.shipment_id]);
+      await assert.rejects(change(pickup), { statusCode: 409 });
+      await db.query("UPDATE shipments SET status = 'SHIPPED' WHERE shipment_id = $1", [replacement.shipment_id]);
+      await shipmentService.confirmReceived(replacement.shipment_id, customer);
+      for (const who of [customer, operator, admin]) {
+        await assert.rejects(change(pickup, who), { statusCode: who === customer ? 403 : 409 });
+      }
+      assert.deepEqual((await snapshots()).rows, original);
+    }
+  } finally { await db.close(); }
+});
 
 test('PICKUP uses the Vietnam calendar day of harvest readiness and the actual appointment time', async (t) => {
   const db = await setupDatabase();
@@ -408,7 +420,7 @@ test('PICKUP uses the Vietnam calendar day of harvest readiness and the actual a
     assert.equal((await db.query('SELECT harvest_ready_at FROM cultivation_sessions WHERE session_id = 2')).rows[0].harvest_ready_at, null);
 
     await assert.rejects(pickup('2026-11-26T09:59:00+07:00'), { statusCode: 400 });
-    await assert.rejects(pickup('2026-11-28T06:59:00+07:00'), { statusCode: 400 });
+    await assert.rejects(pickup('2026-11-28T08:59:00+07:00'), { statusCode: 400 });
     await assert.rejects(pickup('2026-11-29T17:00:01+07:00'), { statusCode: 400 });
     await assert.rejects(pickup('2026-11-30T07:00:00+07:00'), { statusCode: 400 });
 
@@ -481,7 +493,7 @@ test('request validates ownership, readiness, pickup schedule and address and pr
   } finally { await db.close(); }
 });
 
-test('combined harvest enforces readiness, request, weights and incident checks and records yield atomically', async () => {
+test('harvest validates readiness, weights and incidents and completes an existing in-progress harvest', async () => {
   const db = await setupDatabase();
   try {
     const { harvestService, harvestRequest } = loadModels(db);
@@ -496,160 +508,155 @@ test('combined harvest enforces readiness, request, weights and incident checks 
     await db.exec("UPDATE cultivation_issues SET status = 'RESOLVED'");
     await assert.rejects(harvestService.createHarvest({ sessionId: 1, ...weights, totalWeightKg: 5.2000000001 }, 1), { statusCode: 400 });
     assert.equal((await db.query('SELECT * FROM harvests')).rows.length, 0);
-    const harvest = await harvestService.createHarvest({ sessionId: 1, ...weights, qualityGrade: ' a ', notes: 'Good' }, 1);
-    assert.equal(harvest.status, 'IN_PROGRESS');
+    await assert.rejects(
+      harvestService.createHarvest({ sessionId: 1, ...weights, qualityGrade: 'A' }, 1),
+      { statusCode: 400 },
+    );
+    await db.exec(`
+      INSERT INTO harvests (session_id, harvest_request_id, status, quality_grade)
+      SELECT session_id, harvest_request_id, 'IN_PROGRESS', 'A' FROM harvest_requests;
+      UPDATE cultivation_sessions SET status = 'HARVESTING' WHERE session_id = 1;
+    `);
+    const harvest = await harvestService.createHarvest({
+      sessionId: 1, usableWeightKg: 0.1, rejectedWeightKg: 0.2, totalWeightKg: 0.3, notes: 'Good',
+    }, 1);
+    assert.equal((await db.query('SELECT * FROM harvests')).rows.length, 1);
+    assert.equal(harvest.status, 'COMPLETED');
     assert.equal(harvest.harvested_by, 1);
     assert.ok(harvest.harvest_date);
-    assert.equal(Number(harvest.total_weight_kg), 5.2);
+    assert.equal(Number(harvest.total_weight_kg), 0.3);
     assert.equal(harvest.quality_grade, 'A');
     assert.equal(harvest.notes, 'Good');
-    assert.equal((await db.query('SELECT status FROM cultivation_sessions WHERE session_id = 1')).rows[0].status, 'HARVESTING');
-    assert.equal((await db.query("SELECT * FROM notifications WHERE user_id = 3 AND title = 'Đang thu hoạch nấm'")).rows.length, 1);
+    assert.equal((await db.query('SELECT status FROM cultivation_sessions WHERE session_id = 1')).rows[0].status, 'COMPLETED');
+    assert.equal((await db.query("SELECT * FROM notifications WHERE user_id = 3 AND notification_type = 'CULTIVATION_COMPLETED'")).rows.length, 1);
     await assert.rejects(harvestService.createHarvest({ sessionId: 1, ...weights }, 1), { statusCode: 409 });
   } finally { await db.close(); }
 });
 
-test('delivery dispatch and receipt are atomic and end in the same state as pickup', async () => {
+test('delivery rolls back together with cultivation and records customer and operator receipt', async () => {
   const db = await setupDatabase();
   try {
-    const { harvest, harvestRequest, harvestService, shipmentService, shipment } = loadModels(db);
-    await db.exec(`
-      INSERT INTO cultivation_trays (tray_id, status) VALUES (2, 'OCCUPIED'), (3, 'OCCUPIED'), (4, 'OCCUPIED');
-      INSERT INTO cultivation_session_trays (session_tray_id, session_id, tray_id, status)
-      VALUES (2, 1, 2, 'ACTIVE'), (3, 2, 3, 'ACTIVE'), (4, 2, 4, 'ACTIVE');
-    `);
-    const workflowState = async (sessionId) => (await db.query(`
-      SELECT hr.status AS request_status, s.status AS session_status, s.harvest_status,
-             o.status AS order_status, st.status AS assignment_status, t.status AS tray_status
+    const { harvestRequest, harvestService, shipmentService, shipment } = loadModels(db);
+    const submit = (sessionId) => harvestService.createHarvest({ sessionId, ...weights }, 1);
+    const state = () => db.query(`
+      SELECT row_to_json(h) AS harvest, row_to_json(hr) AS request, row_to_json(s) AS session,
+             row_to_json(o) AS sale, row_to_json(st) AS assignment, row_to_json(t) AS tray
       FROM cultivation_sessions s JOIN orders o USING (order_id)
-      JOIN harvest_requests hr USING (session_id) JOIN cultivation_session_trays st USING (session_id)
-      JOIN cultivation_trays t USING (tray_id)
-      WHERE s.session_id = $1 ORDER BY t.tray_id`, [sessionId])).rows;
-    const notificationCounts = async () => (await db.query(`
-      SELECT notification_type, count(*)::int AS total FROM notifications
-      WHERE notification_type IN ('SHIPMENT_UPDATE', 'CULTIVATION_COMPLETED')
-      GROUP BY notification_type ORDER BY notification_type`)).rows;
-    const request = await harvestRequest.create(1, delivery, customer);
+      JOIN harvest_requests hr USING (session_id) LEFT JOIN harvests h USING (session_id)
+      LEFT JOIN cultivation_session_trays st USING (session_id) LEFT JOIN cultivation_trays t USING (tray_id)
+      ORDER BY s.session_id`);
+    await harvestRequest.create(1, delivery, customer);
+    const before = (await state()).rows;
+    await db.exec("ALTER TABLE cultivation_trays ADD CONSTRAINT blocked_release CHECK (status <> 'MAINTENANCE')");
+    await assert.rejects(submit(1), { code: '23514' });
+    assert.deepEqual((await state()).rows, before);
     assert.equal((await db.query('SELECT * FROM shipments')).rows.length, 0);
-    const started = await harvestService.createHarvest({ sessionId: 1, ...weights }, 1);
-    assert.equal((await db.query('SELECT * FROM shipments')).rows.length, 0);
-    await db.exec("ALTER TABLE shipments ADD CHECK (address <> 'Farm Road 1')");
-    await assert.rejects(harvest.complete(started.harvest_id, 1), { code: '23514' });
-    assert.equal((await harvest.findById(started.harvest_id)).status, 'IN_PROGRESS');
-    await db.exec('ALTER TABLE shipments DROP CONSTRAINT shipments_address_check');
-    await harvest.complete(started.harvest_id, 1);
-    await harvest.complete(started.harvest_id, 1);
-    const shipments = (await db.query('SELECT * FROM shipments')).rows;
-    assert.equal(shipments.length, 1);
-    const [{ shipment_id: id, order_id: orderId, harvest_request_id: requestId, status }] = shipments;
-    assert.equal(orderId, 1);
-    assert.equal(requestId, request.harvest_request_id);
-    assert.equal(status, 'PENDING');
-    assert.equal(shipments[0].address, delivery.deliveryAddress);
-    assert.equal(shipments[0].recipient_name, 'Customer');
-    assert.equal(shipments[0].recipient_phone, '0900000003');
-    const waiting = {
-      request_status: 'PENDING', session_status: 'HARVESTING', harvest_status: 'HARVEST_READY',
-      order_status: 'PROCESSING', assignment_status: 'ACTIVE', tray_status: 'OCCUPIED',
-    };
-    assert.deepEqual(await workflowState(1), [waiting, waiting]);
-    await assert.rejects(harvestRequest.complete(requestId, operator), { statusCode: 409 });
-    await assert.rejects(shipment.updateStatus(id, 'DELIVERED', operator), { statusCode: 403 });
-    for (const status of ['SHIPPED', 'IN_TRANSIT']) {
-      await assert.rejects(shipment.updateStatus(id, status, operator), { statusCode: 409 });
-    }
-    await assert.rejects(shipment.confirmReceived(id, { user_id: 99, role_id: 3 }), { statusCode: 404 });
-    await assert.rejects(shipment.confirmReceived(id, customer), { statusCode: 409 });
-    const dispatch = (details) => shipmentService.updateShipmentDetails(id, details, operator);
-    for (const details of [
-      { shippingFee: 30000 },
-      { carrier: ' ', shippingFee: 30000 },
-      { carrier: 'GHN' },
-      ...[-1, null, '', '30000', 'invalid', NaN, Infinity].map((shippingFee) => ({ carrier: 'GHN', shippingFee })),
-    ]) {
-      await assert.rejects(dispatch(details), { statusCode: 400 });
-    }
-    assert.deepEqual((await db.query('SELECT * FROM shipments')).rows, shipments);
-    assert.deepEqual(await notificationCounts(), []);
+    await db.exec('ALTER TABLE cultivation_trays DROP CONSTRAINT blocked_release');
 
-    const beforeDispatch = Date.now();
-    const shipped = await dispatch({ carrier: ' GHN ', shippingFee: 0 });
-    assert.equal(shipped.status, 'SHIPPED');
-    assert.equal(shipped.carrier, 'GHN');
-    assert.equal(Number(shipped.shipping_fee), 0);
-    assert.equal(shipped.tracking_code, null);
-    assert.ok(shipped.shipped_at.getTime() >= beforeDispatch);
-    assert.equal(shipped.delivered_at, null);
-    await assert.rejects(dispatch({ carrier: 'Other', shippingFee: 1, trackingCode: 'RETRY' }), { statusCode: 409 });
-    await assert.rejects(shipment.updateStatus(id, 'SHIPPED', operator), { statusCode: 409 });
-    assert.deepEqual((await db.query('SELECT * FROM shipments')).rows, [shipped]);
-    assert.deepEqual(await workflowState(1), [waiting, waiting]);
-    const shippedNotifications = [{ notification_type: 'SHIPMENT_UPDATE', total: 1 }];
-    assert.deepEqual(await notificationCounts(), shippedNotifications);
-    await assert.rejects(shipment.confirmReceived(id, { user_id: 99, role_id: 3 }), { statusCode: 404 });
-    await db.exec("ALTER TABLE cultivation_trays ADD CHECK (status <> 'MAINTENANCE')");
-    await assert.rejects(shipment.confirmReceived(id, customer), { code: '23514' });
-    assert.deepEqual((await db.query('SELECT * FROM shipments')).rows, [shipped]);
-    assert.deepEqual(await workflowState(1), [waiting, waiting]);
-    assert.deepEqual(await notificationCounts(), shippedNotifications);
-    await db.exec('ALTER TABLE cultivation_trays DROP CONSTRAINT cultivation_trays_status_check');
-    const received = await shipment.confirmReceived(id, customer);
-    assert.equal(received.status, 'DELIVERED');
-    assert.ok(received.delivered_at >= shipped.shipped_at);
-    assert.deepEqual(received.shipped_at, shipped.shipped_at);
-    await assert.rejects(shipment.confirmReceived(id, customer), { statusCode: 409 });
-    assert.deepEqual((await db.query('SELECT * FROM shipments')).rows, [received]);
-    assert.equal((await harvest.findById(started.harvest_id)).confirmed_by, 3);
-    assert.deepEqual(await notificationCounts(), [
-      { notification_type: 'CULTIVATION_COMPLETED', total: 1 },
-      { notification_type: 'SHIPMENT_UPDATE', total: 2 },
-    ]);
+    await submit(1);
+    await assert.rejects(submit(1), { statusCode: 409 });
+    await harvestRequest.create(2, delivery, customer);
+    await submit(2);
+    const completed = (await state()).rows;
+    assert.equal(completed[0].assignment.status, 'RELEASED');
+    assert.equal(completed[0].tray.status, 'MAINTENANCE');
+    for (const row of completed) {
+      assert.equal(row.harvest.status, 'COMPLETED');
+      assert.equal(row.request.status, 'COMPLETED');
+      assert.equal(row.session.status, 'COMPLETED');
+      assert.equal(row.sale.status, 'COMPLETED');
+    }
 
-    await harvestRequest.create(2, { harvestMethod: 'PICKUP', scheduledAt: nextPickup() }, customer);
-    const pickup = await harvestService.createHarvest({ sessionId: 2, ...weights }, 1);
-    await harvest.complete(pickup.harvest_id, 1);
-    const completed = {
-      request_status: 'COMPLETED', session_status: 'COMPLETED', harvest_status: 'NOT_READY',
-      order_status: 'COMPLETED', assignment_status: 'RELEASED', tray_status: 'MAINTENANCE',
-    };
-    assert.deepEqual(await workflowState(2), [completed, completed]);
-    assert.deepEqual(await workflowState(1), await workflowState(2));
-    assert.deepEqual((await db.query('SELECT * FROM shipments')).rows, [received]);
+    const { rows: deliveries } = await db.query('SELECT * FROM shipments ORDER BY order_id');
+    assert.equal(deliveries.length, 2);
+    for (const [index, deliveryShipment] of deliveries.entries()) {
+      const id = deliveryShipment.shipment_id;
+      assert.equal(deliveryShipment.status, 'PENDING');
+      assert.equal(deliveryShipment.delivery_result, null);
+      assert.equal(deliveryShipment.address, delivery.deliveryAddress);
+      assert.equal(deliveryShipment.recipient_phone, '0900000003');
+      await assert.rejects(shipment.confirmReceived(id, customer), { statusCode: 409 });
+      await assert.rejects(shipment.updateStatus(id, 'DELIVERED', operator), { statusCode: 403 });
+      await assert.rejects(shipment.updateStatus(id, 'SHIPPED', operator), { statusCode: 409 });
+      const dispatch = (body) => shipmentService.updateShipmentDetails(id, body, operator);
+      for (const details of [{ shippingFee: 0 }, { carrier: 'GHN' }, { carrier: 'GHN', shippingFee: '0' }]) {
+        await assert.rejects(dispatch(details), { statusCode: 400 });
+      }
+      const shipped = await dispatch({ carrier: ' GHN ', shippingFee: 0 });
+      assert.equal(shipped.status, 'SHIPPED');
+      assert.equal(shipped.carrier, 'GHN');
+      assert.ok(shipped.shipped_at);
+      await assert.rejects(dispatch({ carrier: 'GHN', shippingFee: 0 }), { statusCode: 409 });
+      await assert.rejects(shipment.confirmReceived(id, { user_id: 99, role_id: 3 }), { statusCode: 404 });
+      await assert.rejects(shipment.confirmReceived(id, operator), { statusCode: 400 });
+
+      const actor = index === 0 ? customer : operator;
+      const received = await shipmentService.confirmReceived(id, actor, index === 1);
+      assert.equal(received.status, 'DELIVERED');
+      assert.equal(received.delivery_result, 'SUCCESSFUL');
+      assert.equal(received.confirmed_by, actor.user_id);
+      assert.equal(received.confirmed_by_role_id, actor.role_id);
+      assert.deepEqual(received.confirmed_at, received.delivered_at);
+      assert.deepEqual(received.shipped_at, shipped.shipped_at);
+      await assert.rejects(shipment.confirmReceived(id, customer), { statusCode: 409 });
+    }
+    assert.deepEqual((await state()).rows, completed);
   } finally { await db.close(); }
 });
 
-test('legacy pending shipments can be dispatched and cancelled or returned shipments cannot be confirmed', async () => {
+test('shipment return and failure affect only the intended records', async () => {
   const db = await setupDatabase();
   try {
-    const { harvest, harvestRequest, harvestService, shipmentService, shipment } = loadModels(db);
-    for (const [sessionId, failure] of [[1, 'CANCELLED'], [2, 'RETURNED']]) {
+    const { harvestRequest, harvestService, shipmentService, shipment } = loadModels(db);
+    for (const sessionId of [1, 2]) {
       await harvestRequest.create(sessionId, delivery, customer);
-      const started = await harvestService.createHarvest({ sessionId, ...weights }, 1);
-      await harvest.complete(started.harvest_id, 1);
-      const [{ shipment_id: id }] = (await db.query('SELECT shipment_id FROM shipments WHERE order_id = $1', [sessionId])).rows;
-      const legacyStatus = sessionId === 1 ? 'SHIPPED' : 'IN_TRANSIT';
-      const handoff = '2026-11-01T08:00:00.000Z';
-      await db.query('UPDATE shipments SET status = $2, shipped_at = $3 WHERE shipment_id = $1', [id, legacyStatus, handoff]);
-      await db.exec(pendingDeliveryMigration);
-      const { rows: [migrated] } = await db.query('SELECT status, shipped_at FROM shipments WHERE shipment_id = $1', [id]);
-      assert.equal(migrated.status, 'PENDING');
-      assert.equal(migrated.shipped_at.toISOString(), handoff);
-      await assert.rejects(shipment.confirmReceived(id, customer), { statusCode: 409 });
-      const dispatched = await shipmentService.updateShipmentDetails(id, {
-        carrier: 'GHN', shippingFee: 30000, trackingCode: ' TRACK-1 ', shippedAt: handoff, deliveredAt: handoff,
-      }, operator);
-      assert.equal(dispatched.status, 'SHIPPED');
-      assert.equal(dispatched.tracking_code, 'TRACK-1');
-      assert.ok(dispatched.shipped_at > migrated.shipped_at);
-      assert.equal(dispatched.delivered_at, null);
-      await shipment.updateStatus(id, failure, operator);
-      await assert.rejects(shipment.confirmReceived(id, customer), { statusCode: 409 });
-      const waiting = await harvest.findById(started.harvest_id);
-      assert.equal(waiting.harvest_request_status, 'PENDING');
-      assert.equal(waiting.cultivation_status, 'HARVESTING');
+      await harvestService.createHarvest({ sessionId, ...weights, notes: 'Preserve me' }, 1);
     }
-    assert.deepEqual((await db.query('SELECT status FROM shipments ORDER BY order_id')).rows, [
-      { status: 'CANCELLED' }, { status: 'RETURNED' },
-    ]);
+    const snapshot = async () => (await db.query(`SELECT h.*, row_to_json(s) AS session,
+      row_to_json(o) AS sale, row_to_json(hr) AS request
+      FROM harvests h JOIN cultivation_sessions s USING (session_id) JOIN orders o USING (order_id)
+      JOIN harvest_requests hr USING (harvest_request_id) ORDER BY s.session_id`)).rows;
+    const before = await snapshot();
+    const { rows: [failed, returned] } = await db.query('SELECT * FROM shipments ORDER BY order_id');
+    for (const record of [failed, returned]) {
+      await shipmentService.updateShipmentDetails(record.shipment_id, { carrier: 'GHN', shippingFee: 30000 }, operator);
+    }
+    await shipment.confirmReceived(returned.shipment_id, customer);
+    const returnResult = await shipment.updateStatus(returned.shipment_id, 'RETURNED', operator);
+    assert.equal(returnResult.delivery_result, null);
+    assert.equal(returnResult.confirmed_by, customer.user_id);
+    assert.deepEqual(await snapshot(), before);
+    const failedResult = await shipment.updateStatus(failed.shipment_id, 'CANCELLED', operator);
+    assert.equal(failedResult.delivery_result, 'FAILED');
+    assert.deepEqual(await snapshot(), [{ ...before[0], status: 'CANCELLED' }, before[1]]);
+    assert.deepEqual(await shipment.updateStatus(failed.shipment_id, 'CANCELLED', operator), failedResult);
+    assert.deepEqual(await snapshot(), [{ ...before[0], status: 'CANCELLED' }, before[1]]);
+    for (const record of [failed, returned]) {
+      await assert.rejects(shipment.confirmReceived(record.shipment_id, customer), { statusCode: 409 });
+    }
+  } finally { await db.close(); }
+});
+
+test('legacy deliveries can dispatch after cultivation is backfilled', async () => {
+  const db = await setupDatabase({ decouple: false });
+  try {
+    const { harvestRequest, shipmentService, shipment } = loadModels(db);
+    const request = await harvestRequest.create(1, delivery, customer);
+    await db.query(`INSERT INTO harvests (session_id, harvest_request_id, status) VALUES (1, $1, 'COMPLETED')`, [request.harvest_request_id]);
+    await db.exec(`
+      UPDATE cultivation_sessions SET status = 'HARVESTING' WHERE session_id = 1;
+      INSERT INTO shipments (order_id, address, recipient_name, recipient_phone, harvest_request_id, status, shipped_at)
+      SELECT 1, 'Farm Road 1', 'Customer', '0900000003', harvest_request_id, 'SHIPPED', '2026-11-01T08:00:00Z'
+      FROM harvest_requests WHERE session_id = 1`);
+    await db.exec(pendingDeliveryMigration);
+    await db.exec(lifecycleMigration);
+    const { rows: [legacy] } = await db.query('SELECT * FROM shipments');
+    assert.equal(legacy.status, 'PENDING');
+    const { rows: [cultivation] } = await db.query(`SELECT s.status AS session, hr.status AS request, st.status AS tray
+      FROM cultivation_sessions s JOIN harvest_requests hr USING (session_id)
+      JOIN cultivation_session_trays st USING (session_id) WHERE s.session_id = 1`);
+    assert.deepEqual(cultivation, { session: 'COMPLETED', request: 'COMPLETED', tray: 'RELEASED' });
+    await shipmentService.updateShipmentDetails(legacy.shipment_id, { carrier: 'GHN', shippingFee: 0 }, operator);
+    assert.equal((await shipment.confirmReceived(legacy.shipment_id, customer)).delivery_result, 'SUCCESSFUL');
   } finally { await db.close(); }
 });

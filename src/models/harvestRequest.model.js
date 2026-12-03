@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { changeHarvestShipment, validateHarvestRecipient } = require('./shipment.model');
 const AppError = require('../utils/app-error');
 
 function isStaff(actor) {
@@ -62,8 +63,8 @@ function assertCustomerPickupSchedule(scheduledAt, harvestReadyAt) {
   const hour = Number(timeValues.hour);
   const minutes = hour * 60 + Number(timeValues.minute);
   const seconds = minutes * 60 + Number(timeValues.second) + scheduled.getUTCMilliseconds() / 1000;
-  if (seconds < 7 * 3600 || seconds > 17 * 3600) {
-    throw new AppError('Customer pickup time must be between 07:00 and 17:00 Vietnam time', 400);
+  if (seconds < 9 * 3600 || seconds > 17 * 3600) {
+    throw new AppError('Customer pickup time must be between 09:00 and 17:00 Vietnam time', 400);
   }
   if (scheduled < now) {
     throw new AppError('Customer pickup schedule cannot be in the past', 400);
@@ -131,15 +132,19 @@ async function lockRequest(client, harvestRequestId) {
   );
   const result = await client.query(
     `SELECT hr.harvest_request_id, hr.session_id, hr.harvest_method,
-            hr.scheduled_at, hr.status, hr.customer_note, hr.confirmed_at,
+            hr.scheduled_at, hr.status, hr.customer_note, hr.confirmed_at, hr.confirmed_by,
             hr.completed_at, hr.delivery_address, s.status AS session_status, s.harvest_status, s.harvest_ready_at,
             oi.order_id, o.user_id AS customer_id,
-            u.full_name AS customer_name, u.phone AS customer_phone
+            u.full_name AS customer_name, u.phone AS customer_phone,
+            h.status AS harvest_record_status, h.harvest_request_id AS linked_request_id,
+            (h.total_weight_kg IS NOT NULL AND h.usable_weight_kg IS NOT NULL
+              AND h.rejected_weight_kg IS NOT NULL) AS yield_recorded
      FROM harvest_requests hr
      INNER JOIN cultivation_sessions s ON s.session_id = hr.session_id
      INNER JOIN order_items oi ON oi.order_item_id = s.order_item_id
      INNER JOIN orders o ON o.order_id = oi.order_id
      INNER JOIN users u ON u.user_id = o.user_id
+     LEFT JOIN harvests h ON h.session_id = s.session_id
      WHERE hr.harvest_request_id = $1`,
     [harvestRequestId],
   );
@@ -234,19 +239,52 @@ async function update(harvestRequestId, data, actor) {
     const request = await lockRequest(client, harvestRequestId);
     if (!request) throw new AppError('Harvest request not found', 404);
     assertCustomerOrStaff(request, actor);
-    assertOpen(request);
-    await assertNoHarvest(client, request.session_id);
-    if (!sessionCanReceive({ status: request.session_status, harvest_status: request.harvest_status })) {
-      throw new AppError('Receiving method can no longer be changed for this cultivation session', 409);
+    const methodChanged = request.harvest_method !== data.harvestMethod;
+    const completed = request.harvest_record_status === 'COMPLETED'
+      && request.linked_request_id === harvestRequestId
+      && request.status === 'COMPLETED' && request.session_status === 'COMPLETED';
+    const submitted = request.yield_recorded || ['COMPLETED', 'CANCELLED'].includes(request.harvest_record_status)
+      || request.status === 'COMPLETED';
+    if (methodChanged && submitted && !isStaff(actor)) {
+      throw new AppError('Customers can no longer change the fulfillment method after harvesting has been completed', 403);
     }
-    if (!isStaff(actor)) assertCustomerCanChangeMethod(request.harvest_ready_at);
+    if (request.confirmed_at || request.confirmed_by) {
+      throw new AppError('The harvest has already been handed over', 409);
+    }
+    if (data.pickupReceived) {
+      if (Number(actor?.role_id) !== 2) throw new AppError('Farm Operator role required to record pickup', 403);
+      if (!completed || request.harvest_method !== 'PICKUP') {
+        throw new AppError('Pickup is ineligible for confirmation', 409);
+      }
+      const result = await client.query(
+        `UPDATE harvest_requests SET confirmed_at = CURRENT_TIMESTAMP, confirmed_by = $2
+         WHERE harvest_request_id = $1 RETURNING *`,
+        [harvestRequestId, actor.user_id],
+      );
+      await client.query('COMMIT');
+      return result.rows[0];
+    }
+    if (!completed) {
+      assertOpen(request);
+      const harvesting = request.session_status === 'HARVESTING' && request.harvest_record_status === 'IN_PROGRESS';
+      if (submitted || (!harvesting && !sessionCanReceive({
+        status: request.session_status, harvest_status: request.harvest_status,
+      }))) {
+        throw new AppError('Receiving method can no longer be changed for this cultivation session', 409);
+      }
+      if (!isStaff(actor) && !methodChanged) assertCustomerCanChangeMethod(request.harvest_ready_at);
+    } else if (!methodChanged) {
+      throw new AppError('The completed harvest request already uses this fulfillment method', 409);
+    }
     if (data.harvestMethod === 'PICKUP') {
       assertCustomerPickupSchedule(data.scheduledAt, request.harvest_ready_at);
-    }
-    if (data.harvestMethod === 'DELIVERY' && !request.customer_phone?.trim()) {
-      throw new AppError('Customer profile phone is required for delivery', 400);
+    } else {
+      validateHarvestRecipient(request);
     }
     const deliveryAddress = await resolveDeliveryAddress(client, data, request.customer_id);
+    if (methodChanged) {
+      await changeHarvestShipment(client, { ...request, delivery_address: deliveryAddress }, data.harvestMethod, completed, actor);
+    }
     const result = await client.query(
       `UPDATE harvest_requests
        SET harvest_method = $2,
@@ -260,7 +298,7 @@ async function update(harvestRequestId, data, actor) {
         harvestRequestId,
         data.harvestMethod,
         data.scheduledAt ?? null,
-        data.harvestMethod === 'PICKUP' ? 'SCHEDULED' : 'PENDING',
+        completed ? request.status : (data.harvestMethod === 'PICKUP' ? 'SCHEDULED' : 'PENDING'),
         data.customerNote,
         deliveryAddress,
       ],
@@ -271,7 +309,6 @@ async function update(harvestRequestId, data, actor) {
     const nextScheduledAt = data.scheduledAt
       ? new Date(data.scheduledAt).getTime()
       : null;
-    const methodChanged = request.harvest_method !== data.harvestMethod;
     if (methodChanged || previousScheduledAt !== nextScheduledAt) {
       await notifyReceivingMethod(
         client,
@@ -327,21 +364,11 @@ async function cancel(harvestRequestId, actor) {
   }
 }
 
-async function completeHandover(client, request, actorId) {
-  assertOpen(request);
-  if (request.session_status !== 'HARVESTING') {
-    throw new AppError('Only a harvesting session can complete handover', 409);
-  }
-
-  const result = await client.query(
-    `UPDATE harvest_requests
-     SET status = 'COMPLETED',
-         confirmed_at = COALESCE(confirmed_at, CURRENT_TIMESTAMP),
-         confirmed_by = $2,
-         completed_at = CURRENT_TIMESTAMP
-     WHERE harvest_request_id = $1
-     RETURNING *`,
-    [request.harvest_request_id, actorId],
+async function completeHarvestRequest(client, request) {
+  await client.query(
+    `UPDATE harvest_requests SET status = 'COMPLETED', completed_at = CURRENT_TIMESTAMP
+     WHERE harvest_request_id = $1`,
+    [request.harvest_request_id],
   );
   await client.query(
     `UPDATE cultivation_sessions SET status = 'COMPLETED', harvest_status = 'NOT_READY',
@@ -364,14 +391,14 @@ async function completeHandover(client, request, actorId) {
       [request.order_id],
     );
   }
-  // Handover queues trays for WF-05; it never makes dirty trays AVAILABLE.
+  // WF-05 handles physical tray sanitation after harvest.
   await client.query(
     `UPDATE cultivation_trays SET status = 'MAINTENANCE'
      WHERE tray_id IN (SELECT tray_id FROM cultivation_session_trays
        WHERE session_id = $1 AND status = 'ACTIVE')`, [request.session_id],
   );
   await client.query(
-    `UPDATE cultivation_session_trays SET status = 'RELEASED', notes = 'Awaiting sanitation after harvest handover'
+    `UPDATE cultivation_session_trays SET status = 'RELEASED', notes = 'Awaiting sanitation after harvest'
      WHERE session_id = $1 AND status = 'ACTIVE'`, [request.session_id],
   );
   await client.query(
@@ -379,45 +406,10 @@ async function completeHandover(client, request, actorId) {
        user_id, notification_type, title, message, reference_type, reference_id
      )
      VALUES ($1, 'CULTIVATION_COMPLETED', 'Vụ trồng đã hoàn tất',
-             'Thu hoạch và bàn giao đơn hàng của bạn đã hoàn tất.',
+             'Phiên nuôi trồng của bạn đã được thu hoạch.',
              'CULTIVATION_SESSION', $2)`,
     [request.customer_id, request.session_id],
   );
-  return result.rows[0];
-}
-
-// Legacy endpoint also handles pickups harvested before V2.
-async function complete(harvestRequestId, actor) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const request = await lockRequest(client, harvestRequestId);
-    if (!request) throw new AppError('Harvest request not found', 404);
-    assertCustomerOrStaff(request, actor);
-    if (request.status === 'COMPLETED') {
-      const result = await client.query(
-        'SELECT * FROM harvest_requests WHERE harvest_request_id = $1', [harvestRequestId],
-      );
-      await client.query('COMMIT');
-      return result.rows[0];
-    }
-    if (request.harvest_method !== 'PICKUP' || !request.scheduled_at) {
-      throw new AppError('Delivery handover requires customer shipment confirmation', 409);
-    }
-    const harvest = await client.query(
-      "SELECT 1 FROM harvests WHERE session_id = $1 AND harvest_request_id = $2 AND status = 'COMPLETED'",
-      [request.session_id, harvestRequestId],
-    );
-    if (!harvest.rows.length) throw new AppError('Harvest must be completed before handover', 409);
-    const result = await completeHandover(client, request, actor.user_id);
-    await client.query('COMMIT');
-    return result;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
 }
 
 async function findAllForAdmin() {
@@ -436,4 +428,4 @@ async function findAllForAdmin() {
   return { requests: result.rows, total: result.rows.length };
 }
 
-module.exports = { create, update, cancel, complete, findAllForAdmin, lockRequest, completeHandover };
+module.exports = { create, update, cancel, findAllForAdmin, completeHarvestRequest };

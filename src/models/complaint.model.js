@@ -51,11 +51,11 @@ async function create(data, actor, uploadImages) {
          JOIN order_items oi USING (order_item_id)
          WHERE oi.order_id = o.order_id AND hr.harvest_method = 'DELIVERY'
        ) AS harvest_delivery,
-       (SELECT MAX(hr.completed_at)
+       (SELECT MAX(hr.confirmed_at)
         FROM harvest_requests hr JOIN cultivation_sessions s USING (session_id)
         JOIN order_items oi USING (order_item_id)
         WHERE oi.order_id = o.order_id AND hr.harvest_method = 'PICKUP'
-          AND hr.status = 'COMPLETED' AND hr.completed_at <= CURRENT_TIMESTAMP) AS pickup_completed_at
+          AND hr.status = 'COMPLETED' AND hr.confirmed_at <= CURRENT_TIMESTAMP) AS pickup_completed_at
        FROM orders o WHERE o.order_id = $1 AND o.user_id = $2 FOR UPDATE OF o`,
       [data.orderId, actor.user_id]);
     const order = rows[0];

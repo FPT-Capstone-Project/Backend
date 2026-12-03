@@ -35,7 +35,9 @@ async function updateDetails(req, res) {
 }
 
 async function confirmReceived(req, res) {
-  const { shipping_fee, carrier, tracking_code, ...shipment } = await shipmentService.confirmReceived(req.params.id, req.user);
+  const { shipping_fee, carrier, tracking_code, ...shipment } = await shipmentService.confirmReceived(
+    req.params.id, req.user, req.body?.deliveryVerified,
+  );
   res.json({ message: 'Shipment receipt confirmed successfully', data: shipment });
 }
 

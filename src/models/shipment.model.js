@@ -1,5 +1,4 @@
 const pool = require('../config/db');
-const { lockRequest, completeHandover } = require('./harvestRequest.model');
 const AppError = require('../utils/app-error');
 
 async function create(shipmentData) {
@@ -98,6 +97,17 @@ async function findAllForOrder(orderId, actor) {
   return { orderId, shipments: result.rows, total: result.rows.length };
 }
 
+function validateHarvestRecipient(request) {
+  const phone = request.customer_phone?.trim();
+  if (!phone || phone.length > 30 || !/^\+?[\d ().-]+$/.test(phone) || phone.replace(/\D/g, '').length < 7) {
+    throw new AppError('A valid customer profile phone is required for delivery', 400);
+  }
+  if (!request.customer_name?.trim()) {
+    throw new AppError('Customer profile name is required for delivery', 400);
+  }
+  return phone;
+}
+
 async function createForHarvest(client, request) {
   await client.query('SELECT 1 FROM orders WHERE order_id = $1 FOR UPDATE', [request.order_id]);
   const existing = await client.query(
@@ -110,33 +120,64 @@ async function createForHarvest(client, request) {
   if (existing.rows.length > 1 || legacy?.status === 'DELIVERED') {
     throw new AppError('Existing shipments require manual reconciliation', 409);
   }
-  const address = request.delivery_address || legacy?.address;
-  const phone = request.customer_phone?.trim();
-  if (!address || !phone) throw new AppError('Delivery address and customer phone are required', 409);
+  const address = request.delivery_address?.trim() || legacy?.address?.trim();
+  const phone = validateHarvestRecipient(request);
+  if (!address) throw new AppError('Delivery address is required', 400);
 
   if (legacy) {
     if (legacy.status !== 'PENDING' && legacy.address !== address) {
       throw new AppError('Existing shipment has already shipped to a different address', 409);
     }
     await client.query(
-      `UPDATE shipments SET harvest_request_id = $2, address = $3, status = 'PENDING'
+      `UPDATE shipments SET harvest_request_id = $2, address = $3, recipient_phone = $4,
+           status = 'PENDING', shipped_at = NULL, delivered_at = NULL
        WHERE shipment_id = $1`,
-      [legacy.shipment_id, request.harvest_request_id, address],
+      [legacy.shipment_id, request.harvest_request_id, address, phone],
     );
     return;
   }
 
   await client.query(
-    `INSERT INTO shipments (order_id, address, recipient_name, recipient_phone, harvest_request_id)
-     VALUES ($1, $2, $3, $4, $5)`,
+    `INSERT INTO shipments (order_id, address, recipient_name, recipient_phone, harvest_request_id, status)
+     VALUES ($1, $2, $3, $4, $5, 'PENDING')`,
     [request.order_id, address, request.customer_name, phone, request.harvest_request_id],
   );
 }
 
-async function setStatus(client, shipmentId, status, actor) {
+async function changeHarvestShipment(client, request, method, completed, actor) {
+  await client.query('SELECT 1 FROM orders WHERE order_id = $1 FOR UPDATE', [request.order_id]);
+  const { rows } = await client.query(
+    `SELECT shipment_id, status, shipped_at, delivered_at, confirmed_at, delivery_result
+     FROM shipments WHERE order_id = $1
+       AND (harvest_request_id = $2 OR harvest_request_id IS NULL)
+     ORDER BY shipment_id FOR UPDATE`,
+    [request.order_id, request.harvest_request_id],
+  );
+  if (rows.some((shipment) => !['PENDING', 'CANCELLED'].includes(shipment.status)
+    || shipment.shipped_at || shipment.delivered_at || shipment.confirmed_at || shipment.delivery_result)) {
+    throw new AppError('Fulfillment method cannot change after shipment handoff or delivery outcome', 409);
+  }
+
+  if (method === 'PICKUP') {
+    for (const shipment of rows.filter((record) => record.status === 'PENDING')) {
+      await setStatus(client, shipment.shipment_id, 'CANCELLED', actor, null);
+    }
+  } else if (completed) {
+    await createForHarvest(client, request);
+  }
+}
+
+async function setStatus(
+  client, shipmentId, status, actor,
+  deliveryResult = { DELIVERED: 'SUCCESSFUL', CANCELLED: 'FAILED' }[status] ?? null,
+) {
   const result = await client.query(
     `UPDATE shipments
      SET status = $2::varchar(30),
+         delivery_result = $5,
+         confirmed_by = CASE WHEN $2::text = 'DELIVERED' THEN $3 ELSE confirmed_by END,
+         confirmed_by_role_id = CASE WHEN $2::text = 'DELIVERED' THEN $4 ELSE confirmed_by_role_id END,
+         confirmed_at = CASE WHEN $2::text = 'DELIVERED' THEN CURRENT_TIMESTAMP ELSE confirmed_at END,
          shipped_at = CASE
            WHEN $2::text = 'PENDING' THEN NULL
            WHEN $2::text IN ('SHIPPED', 'IN_TRANSIT') THEN COALESCE(shipped_at, CURRENT_TIMESTAMP)
@@ -149,7 +190,7 @@ async function setStatus(client, shipmentId, status, actor) {
          END
      WHERE shipment_id = $1::integer
      RETURNING *`,
-    [shipmentId, status],
+    [shipmentId, status, actor?.user_id ?? null, actor?.role_id ?? null, deliveryResult],
   );
   const shipment = result.rows[0];
   await notifyShipmentStatus(client, shipment, actor);
@@ -183,7 +224,7 @@ async function notifyShipmentStatus(client, shipment, actor) {
 }
 
 async function updateStatus(shipmentId, status, actor) {
-  if (status === 'DELIVERED') throw new AppError('Customer confirmation is required', 403);
+  if (status === 'DELIVERED') throw new AppError('Receipt confirmation is required', 403);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -211,6 +252,16 @@ async function updateStatus(shipmentId, status, actor) {
       if (status === 'PENDING') throw new AppError('Shipment cannot be reset to pending', 409);
     }
     const result = await setStatus(client, shipmentId, status, actor);
+    if (result.status === 'CANCELLED' && result.delivery_result === 'FAILED' && result.harvest_request_id) {
+      await client.query(
+        `UPDATE harvests h SET status = 'CANCELLED'
+         FROM harvest_requests hr JOIN cultivation_sessions s USING (session_id)
+         WHERE hr.harvest_request_id = $1 AND s.order_id = $2 AND hr.harvest_method = 'DELIVERY'
+           AND h.harvest_request_id = hr.harvest_request_id AND h.session_id = s.session_id
+           AND h.status = 'COMPLETED'`,
+        [result.harvest_request_id, result.order_id],
+      );
+    }
     await client.query('COMMIT');
     return result;
   } catch (error) {
@@ -221,40 +272,37 @@ async function updateStatus(shipmentId, status, actor) {
   }
 }
 
-async function confirmReceived(shipmentId, actor) {
-  if (Number(actor?.role_id) !== 3) throw new AppError('Customer role required', 403);
+async function confirmReceived(shipmentId, actor, deliveryVerified) {
+  const roleId = Number(actor?.role_id);
+  if (![2, 3].includes(roleId)) throw new AppError('Customer or Farm Operator role required', 403);
+  if (roleId === 2 && deliveryVerified !== true) {
+    throw new AppError('Farm Operator must manually verify delivery before confirming receipt', 400);
+  }
+
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const lookup = await client.query(
-      `SELECT sh.harvest_request_id, sh.order_id FROM shipments sh JOIN orders o USING (order_id)
-       WHERE sh.shipment_id = $1 AND o.user_id = $2`,
-      [shipmentId, actor.user_id],
+    const current = await client.query(
+      `SELECT sh.status, hr.harvest_method, h.status AS harvest_status
+       FROM shipments sh
+       JOIN orders o ON o.order_id = sh.order_id
+       LEFT JOIN cultivation_sessions s ON s.order_id = sh.order_id
+       LEFT JOIN harvest_requests hr ON hr.harvest_request_id = sh.harvest_request_id
+         AND hr.session_id = s.session_id
+       LEFT JOIN harvests h ON h.harvest_request_id = hr.harvest_request_id AND h.session_id = s.session_id
+       WHERE sh.shipment_id = $1 AND ($2::integer = 2 OR o.user_id = $3)
+       FOR UPDATE OF sh`,
+      [shipmentId, roleId, actor.user_id],
     );
-    const linked = lookup.rows[0];
-    if (!linked) throw new AppError('Shipment not found', 404);
-    const request = await lockRequest(client, linked.harvest_request_id);
-    if (!request || request.order_id !== linked.order_id || request.harvest_method !== 'DELIVERY') {
-      throw new AppError('Shipment is not linked to a delivery harvest', 409);
-    }
-    const order = await client.query('SELECT user_id FROM orders WHERE order_id = $1 FOR UPDATE', [linked.order_id]);
-    if (Number(order.rows[0]?.user_id) !== Number(actor.user_id)) throw new AppError('Shipment not found', 404);
-    const current = await client.query('SELECT * FROM shipments WHERE shipment_id = $1 FOR UPDATE', [shipmentId]);
     const shipment = current.rows[0];
     if (!shipment) throw new AppError('Shipment not found', 404);
-    if (shipment.harvest_request_id !== request.harvest_request_id || shipment.order_id !== request.order_id) {
-      throw new AppError('Shipment is not linked to a delivery harvest', 409);
+    if (shipment.harvest_method !== 'DELIVERY' || shipment.harvest_status !== 'COMPLETED') {
+      throw new AppError('Shipment must be linked to a completed delivery harvest', 409);
     }
     if (shipment.status !== 'SHIPPED') {
       throw new AppError('Only shipped harvest shipments can be confirmed', 409);
     }
-    const harvest = await client.query(
-      `SELECT 1 FROM harvests WHERE harvest_request_id = $1 AND session_id = $2 AND status = 'COMPLETED'`,
-      [request.harvest_request_id, request.session_id],
-    );
-    if (!harvest.rows.length) throw new AppError('Harvest must be completed before confirmation', 409);
     const result = await setStatus(client, shipmentId, 'DELIVERED', actor);
-    await completeHandover(client, request, actor.user_id);
     await client.query('COMMIT');
     return result;
   } catch (error) {
@@ -370,5 +418,7 @@ module.exports = {
   updateStatus,
   updateDetails,
   createForHarvest,
+  changeHarvestShipment,
+  validateHarvestRecipient,
   confirmReceived,
 };

@@ -1,5 +1,4 @@
 const harvestRequestModel = require('../models/harvestRequest.model');
-const cultivationRealtime = require('./cultivationRealtime.service');
 const AppError = require('../utils/app-error');
 
 const HARVEST_METHODS = ['PICKUP', 'DELIVERY'];
@@ -45,7 +44,7 @@ function parseNote(value) {
   return note || undefined;
 }
 
-function normalize(payload = {}) {
+function normalize(payload = {}, pickupReceived = false) {
   const harvestMethod = parseMethod(payload.harvestMethod ?? payload.harvest_method);
   const address = payload.deliveryAddress ?? payload.delivery_address;
   if (address != null && typeof address !== 'string') {
@@ -54,7 +53,7 @@ function normalize(payload = {}) {
   return {
     harvestMethod,
     deliveryAddress: typeof address === 'string' ? address.trim() : undefined,
-    scheduledAt: parseScheduledAt(payload.scheduledAt ?? payload.scheduled_at, harvestMethod),
+    scheduledAt: parseScheduledAt(payload.scheduledAt ?? payload.scheduled_at, pickupReceived ? undefined : harvestMethod),
     customerNote: parseNote(payload.customerNote ?? payload.customer_note),
   };
 }
@@ -68,30 +67,19 @@ async function createHarvestRequest(payload = {}, actor) {
 }
 
 async function updateHarvestRequest(harvestRequestId, payload = {}, actor) {
-  return harvestRequestModel.update(
-    parseId(harvestRequestId, 'harvestRequestId'),
-    normalize(payload),
-    actor,
-  );
-}
-
-async function completeHarvestRequest(harvestRequestId, actor) {
-  const result = await harvestRequestModel.complete(
-    parseId(harvestRequestId, 'harvestRequestId'),
-    actor,
-  );
-  if (result.session_id !== undefined) {
-    cultivationRealtime.publishSessionUpdate(result.session_id, 'HARVEST_HANDOVER_COMPLETED', {
-      status: 'COMPLETED',
-    });
+  const data = normalize(payload, payload.pickupReceived === true);
+  if (payload.pickupReceived !== undefined) {
+    if (payload.pickupReceived !== true || data.harvestMethod !== 'PICKUP') {
+      throw new AppError('pickupReceived must be true and requires PICKUP', 400);
+    }
+    data.pickupReceived = true;
   }
-  return result;
+  return harvestRequestModel.update(parseId(harvestRequestId, 'harvestRequestId'), data, actor);
 }
 
 module.exports = {
   listHarvestRequests: harvestRequestModel.findAllForAdmin,
   createHarvestRequest,
   updateHarvestRequest,
-  completeHarvestRequest,
   cancelHarvestRequest: (id, actor) => harvestRequestModel.cancel(parseId(id, 'harvestRequestId'), actor),
 };

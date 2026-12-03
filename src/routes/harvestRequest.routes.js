@@ -25,7 +25,7 @@ router.get('/admin', authenticate, authorizeRoles(1, 2), harvestRequestControlle
  *   post:
  *     tags: [Harvest Requests]
  *     summary: Choose a receiving method for a harvest-ready cultivation session
- *     description: Select PICKUP or DELIVERY from Examples. Replace sessionId with your own harvest-ready session ID. Customer PICKUP requires scheduledAt from the harvest-ready date through three calendar days later, between 07:00 and 17:00 Vietnam time. DELIVERY does not require a schedule. DELIVERY requires deliveryAddress. A shipment is created after the DELIVERY harvest is completed. Delivery requires a customer profile phone. Schedule examples use Vietnam time (UTC+07:00); adjust the date and time before testing.
+ *     description: Select PICKUP or DELIVERY from Examples. Replace sessionId with your own harvest-ready session ID. Customer PICKUP requires scheduledAt from the harvest-ready date through three calendar days later, between 09:00 and 17:00 Vietnam time. DELIVERY does not require a schedule. DELIVERY requires deliveryAddress. A shipment is created after the DELIVERY harvest is completed. Delivery requires a customer profile phone. Schedule examples use Vietnam time (UTC+07:00); adjust the date and time before testing.
  *     security: [{ bearerAuth: [] }]
  *     requestBody:
  *       required: true
@@ -89,7 +89,7 @@ router.patch('/:id/cancel', authenticate, authorizeRoles(3), harvestRequestContr
  *   patch:
  *     tags: [Harvest Requests]
  *     summary: Update receiving method or pickup schedule
- *     description: Customers may update the receiving method only on the harvest-ready date and the following calendar day. Farm staff may adjust the schedule while the session remains eligible. PICKUP schedules must be from the current time through three calendar days after readiness, between 07:00 and 17:00 Vietnam time.
+ *     description: Customers can switch either way on their own request before yield submission. Farm Operators and Admins can also switch a completed harvest before pickup or carrier handoff. Switching to PICKUP cancels an undispatched shipment. Switching to DELIVERY after harvest creates one pending shipment. PICKUP schedules must be from the current time through three calendar days after readiness, between 09:00 and 17:00 Vietnam time. Adjust the sample date to match your session.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path
@@ -105,41 +105,43 @@ router.patch('/:id/cancel', authenticate, authorizeRoles(3), harvestRequestContr
  *             required: [harvestMethod]
  *             properties:
  *               harvestMethod: { type: string, enum: [PICKUP, DELIVERY] }
- *               scheduledAt: { type: string, format: date-time }
+ *               scheduledAt: { type: string, format: date-time, description: Required when scheduling PICKUP. }
  *               deliveryAddress: { type: string, description: Optional for DELIVERY; blank or omitted uses the customer profile address. Saved on this request only. }
  *               customerNote: { type: string, maxLength: 2000 }
+ *               pickupReceived: { type: boolean, enum: [true], description: Records physical pickup after harvest completion. Farm Operator only. }
+ *           examples:
+ *             customerPickupToDelivery:
+ *               summary: Customer changes PICKUP to DELIVERY
+ *               value:
+ *                 harvestMethod: DELIVERY
+ *                 deliveryAddress: '123 Nguyen Trai, District 5, Ho Chi Minh City'
+ *                 customerNote: I want to change from PICKUP to DELIVERY.
+ *             customerDeliveryToPickup:
+ *               summary: Customer changes DELIVERY to PICKUP
+ *               value:
+ *                 harvestMethod: PICKUP
+ *                 scheduledAt: '2026-12-05T09:00:00+07:00'
+ *                 customerNote: I want to collect the mushrooms at the farm.
+ *             staffPickupToDelivery:
+ *               summary: Farm Operator/Admin changes PICKUP to DELIVERY
+ *               value:
+ *                 harvestMethod: DELIVERY
+ *                 deliveryAddress: '123 Nguyen Trai, District 5, Ho Chi Minh City'
+ *                 customerNote: Customer agreed to change from PICKUP to DELIVERY.
+ *             staffDeliveryToPickup:
+ *               summary: Farm Operator/Admin changes DELIVERY to PICKUP
+ *               value:
+ *                 harvestMethod: PICKUP
+ *                 scheduledAt: '2026-12-05T09:00:00+07:00'
+ *                 customerNote: Customer agreed to collect the mushrooms at the farm.
  *     responses:
  *       200: { description: Receiving request updated }
  *       400: { description: Invalid receiving method or pickup schedule }
  *       401: { description: Missing or invalid JWT token }
- *       403: { description: Request does not belong to the customer }
+ *       403: { description: Role or ownership is ineligible or customer tried to switch after harvest }
  *       404: { description: Harvest request not found }
- *       409: { description: Request is completed or the session is no longer eligible }
+ *       409: { description: The request is ineligible for the requested update }
  */
-router.patch('/:id', authenticate, harvestRequestController.update);
-
-/**
- * @openapi
- * /api/harvest-requests/{id}/complete:
- *   post:
- *     tags: [Harvest Requests]
- *     deprecated: true
- *     summary: Complete a legacy pickup handover
- *     description: Completes a legacy pickup. Delivery requires customer shipment confirmation.
- *     security: [{ bearerAuth: [] }]
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema: { type: integer, minimum: 1 }
- *     responses:
- *       200: { description: Receiving completed }
- *       400: { description: Invalid harvest request ID }
- *       401: { description: Missing or invalid JWT token }
- *       403: { description: Request does not belong to the customer }
- *       404: { description: Harvest request not found }
- *       409: { description: Harvest or pickup schedule is incomplete, or session is not HARVESTING }
- */
-router.post('/:id/complete', authenticate, harvestRequestController.complete);
+router.patch('/:id', authenticate, authorizeRoles(1, 2, 3), harvestRequestController.update);
 
 module.exports = router;

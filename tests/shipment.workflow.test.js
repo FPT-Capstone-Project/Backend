@@ -13,11 +13,14 @@ async function setupDatabase() {
     );
     CREATE TABLE orders (
       order_id SERIAL PRIMARY KEY,
-      user_id INTEGER NOT NULL REFERENCES users(user_id)
+      user_id INTEGER NOT NULL REFERENCES users(user_id), status TEXT
     );
     CREATE TABLE order_items (order_item_id INTEGER PRIMARY KEY, order_id INTEGER);
-    CREATE TABLE cultivation_sessions (session_id INTEGER PRIMARY KEY, order_item_id INTEGER, order_id INTEGER UNIQUE);
-    CREATE TABLE harvest_requests (harvest_request_id INTEGER PRIMARY KEY, session_id INTEGER, harvest_method TEXT);
+    CREATE TABLE cultivation_sessions (session_id INTEGER PRIMARY KEY, order_item_id INTEGER, order_id INTEGER UNIQUE, status TEXT, harvest_status TEXT, end_at TIMESTAMPTZ);
+    CREATE TABLE harvests (session_id INTEGER, harvest_request_id INTEGER, status TEXT, updated_at TIMESTAMPTZ);
+    CREATE TABLE cultivation_trays (tray_id INTEGER, status TEXT);
+    CREATE TABLE cultivation_session_trays (session_id INTEGER, tray_id INTEGER, status TEXT, notes TEXT);
+    CREATE TABLE harvest_requests (harvest_request_id INTEGER PRIMARY KEY, session_id INTEGER, harvest_method TEXT, status TEXT, completed_at TIMESTAMPTZ, confirmed_at TIMESTAMPTZ);
     CREATE TABLE notifications (
       notification_id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(user_id),
@@ -58,6 +61,7 @@ async function setupDatabase() {
     require('node:path').join(__dirname, '../migrations/033_allow_returned_shipments.sql'),
     'utf8',
   ));
+  await db.exec(require('node:fs').readFileSync('migrations/041_decouple_harvest_and_shipment.sql', 'utf8'));
   return db;
 }
 
@@ -335,7 +339,7 @@ test('shipment routes restrict listing and status changes to staff roles', async
       headers: { ...staffHeaders, 'content-type': 'application/json' },
       body: JSON.stringify({ orderId: 23, address: 'Street', recipientName: 'User', recipientPhone: '0900000000' }),
     })).status, 204);
-    for (const [headers, expected] of [[customerHeaders, 200], [staffHeaders, 403], [{}, 401]]) {
+    for (const [headers, expected] of [[customerHeaders, 200], [staffHeaders, 200], [{ authorization: `Bearer ${token(1)}` }, 403], [{}, 401]]) {
       assert.equal((await fetch(`${baseUrl}/9/confirm-received`, { method: 'PATCH', headers })).status, expected);
     }
     assert.equal((await fetch(`${baseUrl}/9/status`, {

@@ -130,7 +130,7 @@ router.patch('/:id/details', adminOrFarmOperator, shipmentController.updateDetai
  *   patch:
  *     tags: [Shipments]
  *     summary: Update a shipment status for Admin and Farm Operators
- *     description: Cultivation deliveries become SHIPPED through the details endpoint and DELIVERED through customer confirmation. Staff can use this endpoint for supported cancellation or return transitions.
+ *     description: Cultivation deliveries become SHIPPED through the details endpoint and DELIVERED through receipt confirmation. Cancellation records a failed delivery. A return clears the delivery result. Staff can use this endpoint for supported cancellation or return transitions.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path
@@ -161,20 +161,28 @@ router.patch('/:id/status', adminOrFarmOperator, shipmentController.updateStatus
  * /api/shipments/{id}/confirm-received:
  *   patch:
  *     tags: [Shipments]
- *     summary: Confirm receipt of an owned shipment and complete harvest handover
- *     description: Confirms a SHIPPED cultivation DELIVERY. The transaction records delivery, completes the harvest request and session, releases assigned trays for sanitation, and applies the existing order completion rules. A repeated confirmation returns 409.
+ *     summary: Confirm receipt of a shipped cultivation delivery
+ *     description: Customers may confirm their own shipment. Farm Operators must set deliveryVerified to true after manually verifying delivery. Confirmation records the user, role, and timestamp.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path
  *         name: id
  *         required: true
  *         schema: { type: integer, minimum: 1 }
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               deliveryVerified: { type: boolean, enum: [true], description: Required for Farm Operators }
  *     responses:
+ *       400: { description: Farm Operator verification is missing }
  *       200: { description: Receipt confirmed }
- *       403: { description: Customer role required }
+ *       403: { description: Customer or Farm Operator role required }
  *       404: { description: Shipment not found for this customer }
  *       409: { description: Shipment is not eligible for receipt confirmation }
  */
-router.patch('/:id/confirm-received', authenticate, authorizeRoles(3), shipmentController.confirmReceived);
+router.patch('/:id/confirm-received', authenticate, authorizeRoles(2, 3), shipmentController.confirmReceived);
 
 module.exports = router;
