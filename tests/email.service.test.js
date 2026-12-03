@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const nodemailer = require('nodemailer');
 
 const nodemailerPath = require.resolve('nodemailer');
 const envPath = require.resolve('../src/config/env');
@@ -109,7 +110,7 @@ test('renders both SmartMush transactional messages with escaped data and the co
   });
   const payment = calls[0].message;
   assert.deepEqual(payment.from, { name: 'SmartMush', address: smtpEnv.smtpFrom });
-  assert.equal(payment.to.address, recipient);
+  assert.equal(payment.to, recipient);
   assert.equal(payment.subject, 'SmartMush - Thanh toán đơn hàng thành công');
   assert.match(payment.html, /&lt;b&gt;Customer&lt;\/b&gt;.*ORD-18/);
   assert.match(payment.html, /Ngày đặt hàng: 4\/12\/26/);
@@ -122,6 +123,21 @@ test('renders both SmartMush transactional messages with escaped data and the co
   assert.match(harvest.html, /Xin chào &lt;Customer&gt;,/);
   assert.match(harvest.text, /PICKUP: Bạn đến trang trại để nhận nấm\.\n\nDELIVERY: Trang trại giao nấm đến địa chỉ của bạn\./);
   assert.doesNotMatch(harvest.text, /ORD-18|Nhiệt độ|Thông tin phiên/);
+});
+
+test('a configured display name still produces a bare SMTP envelope sender', async (t) => {
+  const { service, calls, restore } = loadEmailService({
+    ...smtpEnv,
+    smtpFrom: '"Existing Sender" <alias@example.com>',
+  });
+  t.after(restore);
+  await service.sendOutboxEmail({
+    email_type: 'HARVEST_READY', recipient: 'customer@example.com', payload: { customerName: 'Customer' },
+  });
+  const transport = nodemailer.createTransport({ streamTransport: true, buffer: true });
+  const rendered = await transport.sendMail(calls[0].message);
+  assert.deepEqual(rendered.envelope, { from: 'alias@example.com', to: ['customer@example.com'] });
+  assert.match(rendered.message.toString(), /^From: SmartMush <alias@example\.com>\r?$/m);
 });
 
 test('sends a registration email with the green SmartMush template through STARTTLS', async (t) => {
