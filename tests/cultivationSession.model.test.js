@@ -164,7 +164,7 @@ function loadWorkflowModel({
         };
       }
       if (statement.startsWith('INSERT INTO cultivation_progress')) return { rows: [] };
-      if (statement.startsWith('INSERT INTO notifications')) return { rows: [] };
+      if (statement.startsWith('INSERT INTO notifications') || statement.startsWith('INSERT INTO email_outbox')) return { rows: [] };
       throw new Error(`Unexpected SQL: ${statement}`);
     },
     release: () => {},

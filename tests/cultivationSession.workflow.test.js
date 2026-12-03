@@ -6,7 +6,7 @@ async function setupDatabase() {
   const db = new PGlite();
   await db.exec(`
     CREATE TABLE notifications (user_id INTEGER, notification_type TEXT, title TEXT, message TEXT, reference_type TEXT, reference_id INTEGER, created_by INTEGER);
-    CREATE TABLE users (user_id INTEGER PRIMARY KEY, full_name TEXT NOT NULL);
+    CREATE TABLE users (user_id INTEGER PRIMARY KEY, full_name TEXT NOT NULL, email TEXT);
     CREATE TABLE orders (
       order_id SERIAL PRIMARY KEY,
       user_id INTEGER NOT NULL,
@@ -139,6 +139,7 @@ async function setupDatabase() {
     ) VALUES (2, 1, 20, 'SPAWN_RESTING');
   `);
   await db.exec(require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/018_wf03_growth_condition.sql'), 'utf8'));
+  await db.exec(require('node:fs').readFileSync('migrations/043_email_outbox.sql', 'utf8'));
   return db;
 }
 

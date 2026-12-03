@@ -12,6 +12,7 @@ const pool = require('./config/db');
 const autoMisting = require('./services/autoMisting.worker');
 const deviceIncidents = require('./services/deviceIncident.worker');
 const automaticCapture = require('./services/automaticCapture.worker');
+const emailOutbox = require('./services/emailOutbox.worker');
 const environmentHistory = require('../jobs/environmentHistory.job');
 const baseUrl = process.env.SERVER_URL || `http://localhost:${env.port}`;
 
@@ -38,6 +39,7 @@ iotMqtt.start();
 autoMisting.start();
 deviceIncidents.start();
 automaticCapture.start();
+emailOutbox.start();
 environmentHistory.start();
 server.listen(env.port, () => {
   console.log(`
@@ -62,6 +64,7 @@ async function shutdown(signal) {
     await autoMisting.stop();
     await deviceIncidents.stop();
     await automaticCapture.stop();
+    await emailOutbox.stop();
     await environmentHistory.stop();
     await Promise.all([
       new Promise((resolve) => io.close(resolve)),

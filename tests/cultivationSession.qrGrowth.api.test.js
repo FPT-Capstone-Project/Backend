@@ -30,7 +30,7 @@ test('cultivation tray growth APIs work against the repository schema', async (t
   t.after(() => db.close());
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-25T02:00:00Z') });
   await db.exec(fs.readFileSync('database.sql', 'utf8'));
-  for (const file of ['017_wf04_harvest_lifecycle.sql', '019_wf03_wf04_confirmation_audit.sql', '037_harvest_workflow_v2.sql']) {
+  for (const file of ['017_wf04_harvest_lifecycle.sql', '019_wf03_wf04_confirmation_audit.sql', '037_harvest_workflow_v2.sql', '043_email_outbox.sql']) {
     await db.exec(fs.readFileSync(`migrations/${file}`, 'utf8'));
   }
   await db.exec(`
@@ -223,7 +223,7 @@ test('cultivation tray growth APIs work against the repository schema', async (t
     assert.deepEqual(rows.map(({ current_stage }) => current_stage), ['FRUITING_INITIATION', 'PINNING', 'YOUNG_FRUITING']);
   });
 
-  await t.test('the final mature tray automatically opens customer PICKUP scheduling', async () => {
+  await t.test('the final mature tray automatically opens customer PICKUP scheduling', async (scenario) => {
     const readyAt = '2026-11-26T02:00:00.000Z';
     t.mock.timers.setTime(Date.parse(readyAt));
 
@@ -241,6 +241,7 @@ test('cultivation tray growth APIs work against the repository schema', async (t
     `);
     assert.equal((await update('second', 'MATURATION')).status, 200);
     assert.equal((await readReadiness()).harvest_status, 'NOT_READY');
+    assert.equal((await db.query('SELECT * FROM email_outbox')).rows.length, 0);
     assert.equal((await update('second', 'YOUNG_FRUITING')).status, 200);
     await db.exec("UPDATE cultivation_issues SET status = 'RESOLVED'");
 
@@ -254,6 +255,15 @@ test('cultivation tray growth APIs work against the repository schema', async (t
     assert.equal((await update('first', 'MATURATION')).status, 200);
     assert.equal((await readReadiness()).harvest_ready_at.toISOString(), readyAt);
     assert.equal((await db.query("SELECT count(*)::int AS total FROM notifications WHERE title = 'Mushrooms ready for harvest'")).rows[0].total, 1);
+    assert.deepEqual((await db.query(
+      'SELECT email_type, reference_id, recipient, payload FROM email_outbox',
+    )).rows, [{ email_type: 'HARVEST_READY', reference_id: 1, recipient: 'customer@example.test', payload: { customerName: 'Customer' } }]);
+    scenario.mock.method(require('../src/services/email.service'), 'sendOutboxEmail', async () => {
+      throw Object.assign(new Error('SMTP rejected'), { responseCode: 451 });
+    });
+    await require('../src/services/emailOutbox.worker').run();
+    assert.equal((await db.query('SELECT status FROM email_outbox')).rows[0].status, 'FAILED');
+    assert.equal((await readReadiness()).harvest_status, 'HARVEST_READY');
 
     const pickup = await fetch(`http://127.0.0.1:${server.address().port}/api/harvest-requests`, {
       method: 'POST',
@@ -316,5 +326,6 @@ test('cultivation tray growth APIs work against the repository schema', async (t
        ORDER BY notification_id DESC LIMIT 1`,
     );
     assert.equal(notification.rows[0].created_by, 2);
+    assert.equal((await db.query('SELECT * FROM email_outbox')).rows.length, 1);
   });
 });
