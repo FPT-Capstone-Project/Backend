@@ -24,7 +24,7 @@ function fixture() {
   feedback={...feedback,desired_state:body.action};
   if(publishFailure)throw Object.assign(new Error('MQTT unavailable'),{statusCode:503});
  };
- const env={FAN_AUTO_REAL_ENABLED:'true',FAN_AUTO_VERIFIED_WATCHDOGS:'{"master01/4":600000}'};
+ const env={FAN_AUTO_REAL_ENABLED:'true'};
  const engine=createService(repo,{isReady:()=>online},command,()=>clock,env);
  const service={...engine,
   save:async(id,c)=>repo.save(id,c.runMinutes,c.restMinutes),
@@ -45,6 +45,21 @@ async function startReal(f) {
  await f.tick();f.ack('OFF');await f.tick();await f.tick();f.ack('ON');await f.tick();
  assert.equal(f.config.state,'RUNNING');
 }
+
+test('real fan start identifies the failed prerequisite', async()=>{
+ const f=fixture(), floor=await f.repo.floor(1);
+ const validate=()=>f.service.validateStart(floor,{fan_enabled:true,fan_run_minutes:2},false);
+ f.env.FAN_AUTO_REAL_ENABLED='false';
+ assert.throws(validate,/FAN_AUTO_REAL_ENABLED/);
+ f.env.FAN_AUTO_REAL_ENABLED='true';
+ f.disconnect();
+ assert.throws(validate,/MQTT/);
+ f.connect();
+ for(const channel of [4,5]) {
+  floor.fan_ssr_channel=channel;
+  assert.doesNotThrow(validate);
+ }
+});
 
 test('dry cycle persists run/rest deadlines, repeats, and publishes nothing',async()=>{
  const f=fixture();await f.service.save(1,{runMinutes:1,restMinutes:2},1);await f.service.start(1,{},1);
