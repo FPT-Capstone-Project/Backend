@@ -27,16 +27,12 @@ $QR_TOKEN = "<token đọc từ QR>"
 | `GET` | `/api/cultivation-sessions/admin/{sessionId}/growth-status` | Xem tình trạng tăng trưởng của các khay trong phiên |
 | `PATCH` | `/api/cultivation-sessions/admin/{sessionId}/growth` | Cập nhật tăng trưởng cấp phiên; cập nhật mới cần đánh giá lại sẵn sàng thu hoạch |
 | `PATCH` | `/api/cultivation-sessions/admin/{sessionId}/harvest-readiness` | Ghi nhận đánh giá sẵn sàng thu hoạch |
-| `POST` | `/api/harvests` | Đã điều chỉnh: tạo harvest và ghi yield trong cùng request |
-| `POST` | `/api/harvests/{id}/start` | API cũ, đã deprecated |
-| `POST` | `/api/harvests/{id}/yield` | API cũ, đã deprecated |
-| `POST` | `/api/harvests/{id}/complete` | Đã điều chỉnh: hoàn tất theo luồng PICKUP hoặc DELIVERY |
+| `POST` | `/api/harvests` | Ghi sản lượng và hoàn tất harvest, phiên trồng và yêu cầu nhận |
 | `GET` | `/api/harvests/admin` | Đã điều chỉnh liên kết thông tin harvest với yêu cầu nhận tương ứng |
 | `GET` | `/api/harvests/{id}` | Đã điều chỉnh liên kết thông tin harvest với yêu cầu nhận tương ứng |
 | `GET` | `/api/orders/{orderId}/harvest-history` | Đã điều chỉnh liên kết phương thức nhận với harvest tương ứng |
 | `POST` | `/api/harvest-requests` | Đã điều chỉnh quyền tạo và điều kiện chọn phương thức nhận |
-| `PATCH` | `/api/harvest-requests/{id}` | Đã điều chỉnh điều kiện cập nhật phương thức nhận/lịch PICKUP |
-| `POST` | `/api/harvest-requests/{id}/complete` | API bàn giao cũ, đã deprecated; chỉ còn luồng PICKUP legacy |
+| `PATCH` | `/api/harvest-requests/{id}` | Cập nhật phương thức nhận, đổi sang DELIVERY sau thu hoạch hoặc xác nhận đã đến lấy |
 | `POST` | `/api/issues/qr` | Tạo báo cáo sự cố cho khay bằng QR, kèm ảnh tùy chọn |
 | `PATCH` | `/api/consultations/{consultationId}/close` | Chuyên gia đóng tư vấn và giải quyết sự cố không cần treatment |
 | `POST` | `/api/cultivation-trays/qr/{qrToken}/complete-sanitation` | Xác nhận vệ sinh khay bằng QR |
@@ -45,7 +41,7 @@ $QR_TOKEN = "<token đọc từ QR>"
 | `GET` | `/api/shipments/orders/{orderId}` | Đã điều chỉnh response có `harvest_request_id` |
 | `PATCH` | `/api/shipments/{id}/status` | Đã điều chỉnh: không dùng endpoint này để đánh dấu đã giao |
 | `PATCH` | `/api/harvest-requests/{id}/cancel` | Khách hàng hủy yêu cầu nhận thu hoạch trước khi có bản ghi thu hoạch |
-| `PATCH` | `/api/shipments/{id}/confirm-received` | Khách hàng xác nhận đã nhận shipment thu hoạch |
+| `PATCH` | `/api/shipments/{id}/confirm-received` | Khách hàng hoặc Farm Operator xác nhận đã nhận shipment thu hoạch |
 
 ## QR khay
 
@@ -268,23 +264,20 @@ curl.exe -X PATCH "$BASE_URL/api/harvest-requests/31/cancel" `
 
 **`POST /api/harvests`**
 
-Tạo harvest ở trạng thái `IN_PROGRESS`, chuyển phiên sang `HARVESTING` và ghi yield trong cùng request/giao dịch.
+Ghi sản lượng, hoàn tất harvest, phiên trồng và yêu cầu nhận, rồi giải phóng khay để vệ sinh trong cùng giao dịch.
 
 - Quyền: Admin hoặc Farm Operator.
-- Body bắt buộc `sessionId`, `totalWeightKg`, `usableWeightKg`, `rejectedWeightKg`.
-- `qualityGrade` và `notes` là tùy chọn.
+- Body gồm đúng năm trường `sessionId`, `totalWeightKg`, `usableWeightKg`, `rejectedWeightKg` và `notes`.
 - `usableWeightKg + rejectedWeightKg` phải khớp `totalWeightKg`.
 - Phiên phải `HARVEST_READY`, có yêu cầu nhận còn hiệu lực; PICKUP phải có lịch. Không được còn sự cố chất lượng/nghiêm trọng chưa xử lý.
-- `POST /api/harvests/{id}/start` và `POST /api/harvests/{id}/yield` được đánh dấu deprecated.
+- Với `DELIVERY`, giao dịch tạo một shipment `PENDING`. Với `PICKUP`, yêu cầu chờ bàn giao tại trang trại.
 
 ```powershell
 curl.exe -X POST "$BASE_URL/api/harvests" `
   -H "Authorization: Bearer $TOKEN" `
   -H "Content-Type: application/json" `
-  -d '{"sessionId":21,"totalWeightKg":5.2,"usableWeightKg":4.8,"rejectedWeightKg":0.4,"qualityGrade":"A","notes":"Thu hoạch đợt đầu"}'
+  -d '{"sessionId":21,"totalWeightKg":5.2,"usableWeightKg":4.8,"rejectedWeightKg":0.4,"notes":"Thu hoạch đợt đầu"}'
 ```
-
-Sau khi ghi yield, dùng `POST /api/harvests/{id}/complete` để hoàn tất bản ghi thu hoạch. Với hình thức giao hàng, hệ thống tạo shipment ở bước hoàn tất thu hoạch.
 
 ### Ghi thông tin vận chuyển và bàn giao shipment
 
@@ -292,15 +285,14 @@ Sau khi ghi yield, dùng `POST /api/harvests/{id}/complete` để hoàn tất b�
 
 - Admin hoặc Farm Operator gửi `carrier` và `shippingFee` cho shipment thu hoạch `PENDING`. `trackingCode` là tùy chọn.
 - Hệ thống lưu thông tin, chuyển shipment sang `SHIPPED`, ghi `shipped_at` và gửi thông báo. Gọi lại sau khi đã chuyển trạng thái trả `409`.
-- Yêu cầu nhận và phiên trồng được giữ mở, khay vẫn được sử dụng cho đến khi khách hàng xác nhận đã nhận hàng.
 
 ### Khách hàng xác nhận đã nhận shipment
 
 **`PATCH /api/shipments/{id}/confirm-received`**
 
-- Quyền: Customer; chỉ xác nhận được shipment thuộc đơn hàng của chính khách hàng.
+- Customer xác nhận shipment thuộc đơn hàng của mình. Farm Operator kiểm tra việc giao hàng rồi gửi `{"deliveryVerified":true}`.
 - Dùng cho shipment thu hoạch đang ở `SHIPPED`.
-- Hệ thống ghi `DELIVERED` và `delivered_at`, hoàn tất yêu cầu nhận và phiên trồng, giải phóng các khay để vệ sinh, và cập nhật đơn hàng theo điều kiện hiện có trong cùng giao dịch.
+- Hệ thống ghi `DELIVERED`, kết quả `SUCCESSFUL`, thời điểm giao hàng, ID và vai trò người xác nhận, cùng thời điểm xác nhận.
 - Gọi lại API cho shipment đã xác nhận trả `409`.
 
 ```powershell
@@ -320,27 +312,12 @@ curl.exe -X PATCH "$BASE_URL/api/shipments/55/confirm-received" `
 
 **`PATCH /api/harvest-requests/{id}`**
 
-- Chỉ cập nhật khi yêu cầu chưa `COMPLETED`/`CANCELLED`, chưa có harvest và phiên vẫn đủ điều kiện nhận.
-- Customer chỉ được đổi phương thức nhận trong ngày phiên sẵn sàng thu hoạch và ngày kế tiếp; staff có thể điều chỉnh khi phiên còn đủ điều kiện.
-- Lịch PICKUP phải từ thời điểm hiện tại đến tối đa ba ngày sau ngày sẵn sàng thu hoạch, trong khung 07:00–17:00 giờ Việt Nam.
+- Trước khi ghi sản lượng, Customer được đổi phương thức nhận của yêu cầu thuộc về mình. Farm Operator và Admin có thể đổi phương thức nhận theo cả hai chiều.
+- Lịch PICKUP phải từ thời điểm hiện tại đến tối đa ba ngày sau ngày sẵn sàng thu hoạch, trong khung 09:00–17:00 giờ Việt Nam.
 - Chọn DELIVERY cần hồ sơ khách hàng có số điện thoại; `deliveryAddress` có thể để trống khi cập nhật để dùng địa chỉ hồ sơ.
 
-#### Bắt đầu và hoàn tất harvest
-
-**`POST /api/harvests/{id}/start`** và **`POST /api/harvests/{id}/yield`**
-
-Hai endpoint cũ vẫn tồn tại để tương thích nhưng đã deprecated. Luồng mới dùng `POST /api/harvests` để tạo harvest, bắt đầu thu hoạch và ghi yield cùng lúc.
-
-**`POST /api/harvests/{id}/complete`**
-
-- Chỉ hoàn tất harvest `IN_PROGRESS` thuộc phiên `HARVESTING`, đã có đủ yield và còn yêu cầu nhận hiệu lực.
-- Với `PICKUP`, API hoàn tất bàn giao và phiên; đơn hàng được hoàn tất khi tất cả phiên của đơn đã xong. Khay được chuyển sang `MAINTENANCE`.
-- Với `DELIVERY`, API tạo shipment `PENDING`; phiên chưa hoàn tất cho đến khi khách hàng gọi `PATCH /api/shipments/{id}/confirm-received`.
-- Gọi lại cho harvest đã `COMPLETED` trả bản ghi hiện tại.
-
-**`POST /api/harvest-requests/{id}/complete`**
-
-Endpoint legacy đã deprecated và chỉ còn hoàn tất bàn giao PICKUP cũ sau khi harvest hoàn thành. Không dùng cho DELIVERY; khách hàng xác nhận giao hàng bằng `PATCH /api/shipments/{id}/confirm-received`.
+- Sau thu hoạch, Farm Operator hoặc Admin được đổi phương thức nhận trước khi khách đến lấy hoặc trước khi bàn giao cho đơn vị vận chuyển. Chuyển sang DELIVERY tạo một shipment `PENDING`. Chuyển sang PICKUP hủy shipment chưa bàn giao và giữ lịch sử shipment.
+- Farm Operator gửi `{"harvestMethod":"PICKUP","pickupReceived":true}` khi khách đã nhận tại trang trại.
 
 #### Shipment của đơn có phiên trồng
 
@@ -350,8 +327,8 @@ Chỉ tạo thủ công shipment cho đơn không có cultivation session. Shipm
 
 **`PATCH /api/shipments/{id}/status`**
 
-- Không còn nhận `DELIVERED` hoặc `deliveredAt`; khách hàng phải xác nhận nhận hàng qua endpoint `confirm-received`.
-- Với shipment thu hoạch, nhân viên dùng endpoint `details` để chuyển sang `SHIPPED`. Endpoint `status` hỗ trợ hủy và hoàn hàng theo các quy tắc hiện có.
+- Dùng `confirm-received` để ghi nhận giao hàng thành công.
+- Với shipment thu hoạch, dùng `details` để chuyển sang `SHIPPED`. Trạng thái `RETURNED` có kết quả giao hàng `NULL`. Trạng thái `CANCELLED` ghi kết quả `FAILED` và chuyển harvest liên kết sang `CANCELLED`.
 - Với đơn không có cultivation session, staff vẫn có thể cập nhật các trạng thái vận chuyển được hỗ trợ.
 
 **`GET /api/shipments/admin`** và **`GET /api/shipments/orders/{orderId}`**

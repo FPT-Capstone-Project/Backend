@@ -12,15 +12,11 @@ function parseId(value, fieldName) {
   return parsed;
 }
 
-function parseDecimal(value, fieldName) {
-  if ((typeof value !== 'number' && typeof value !== 'string')
-    || (typeof value === 'string' && value.trim() === '')) {
-    throw new AppError(`${fieldName} must be a number`, 400);
+function parseWeight(value, fieldName) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new AppError(`${fieldName} must be a non-negative number`, 400);
   }
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) throw new AppError(`${fieldName} must be a number`, 400);
-  if (parsed < 0) throw new AppError(`${fieldName} must be at least 0`, 400);
-  return parsed;
+  return value;
 }
 
 function parseText(value, fieldName, maxLength) {
@@ -57,74 +53,21 @@ function parseOptionalStatus(value) {
 }
 
 async function createHarvest(payload = {}, harvestedBy) {
-  const sessionId = parseId(payload.sessionId ?? payload.session_id, 'sessionId');
-  return harvestModel.create(sessionId, normalizeYield(payload), parseId(harvestedBy, 'harvestedBy'));
-}
-
-async function startHarvest(harvestId, harvestedBy) {
-  const result = await harvestModel.start(
-    parseId(harvestId, 'harvestId'),
-    parseId(harvestedBy, 'harvestedBy'),
-  );
-  if (result.session_id !== undefined) {
-    cultivationRealtime.publishSessionUpdate(result.session_id, 'HARVEST_STARTED', {
-      status: 'HARVESTING',
-    });
+  const fields = ['sessionId', 'totalWeightKg', 'usableWeightKg', 'rejectedWeightKg', 'notes'];
+  if (Object.keys(payload).length !== fields.length || !fields.every((field) => Object.hasOwn(payload, field))) {
+    throw new AppError(`Harvest quantity requires exactly: ${fields.join(', ')}`, 400);
   }
-  return result;
-}
+  if (typeof payload.notes !== 'string') throw new AppError('notes must be a string', 400);
 
-function normalizeYield(payload) {
-  const totalWeightKg = parseDecimal(
-    payload.totalWeightKg ?? payload.total_weight_kg,
-    'totalWeightKg',
-  );
-  const usableWeightKg = parseDecimal(
-    payload.usableWeightKg ?? payload.usable_weight_kg,
-    'usableWeightKg',
-  );
-  const rejectedWeightKg = parseDecimal(
-    payload.rejectedWeightKg ?? payload.rejected_weight_kg,
-    'rejectedWeightKg',
-  );
-  if (Math.abs((usableWeightKg + rejectedWeightKg) - totalWeightKg) > 1e-9) {
-    throw new AppError('usableWeightKg and rejectedWeightKg must equal totalWeightKg', 400);
-  }
-  const qualityGrade = parseText(
-    payload.qualityGrade ?? payload.quality_grade,
-    'qualityGrade',
-    20,
-  );
-  return {
-    totalWeightKg,
-    usableWeightKg,
-    rejectedWeightKg,
-    qualityGrade: qualityGrade?.toUpperCase(),
+  const sessionId = parseId(payload.sessionId, 'sessionId');
+  const harvest = await harvestModel.create(sessionId, {
+    totalWeightKg: parseWeight(payload.totalWeightKg, 'totalWeightKg'),
+    usableWeightKg: parseWeight(payload.usableWeightKg, 'usableWeightKg'),
+    rejectedWeightKg: parseWeight(payload.rejectedWeightKg, 'rejectedWeightKg'),
     notes: parseText(payload.notes, 'notes', 2000),
-  };
-}
-
-async function recordYield(harvestId, payload = {}, harvestedBy) {
-  const result = await harvestModel.recordYield(
-    parseId(harvestId, 'harvestId'),
-    normalizeYield(payload),
-    parseId(harvestedBy, 'harvestedBy'),
-  );
-  if (result.session_id !== undefined) {
-    cultivationRealtime.publishSessionUpdate(result.session_id, 'HARVEST_YIELD_RECORDED');
-  }
-  return result;
-}
-
-async function completeHarvest(harvestId, harvestedBy) {
-  const result = await harvestModel.complete(
-    parseId(harvestId, 'harvestId'),
-    parseId(harvestedBy, 'harvestedBy'),
-  );
-  if (result.session_id !== undefined) {
-    cultivationRealtime.publishSessionUpdate(result.session_id, 'HARVEST_COMPLETED');
-  }
-  return result;
+  }, parseId(harvestedBy, 'harvestedBy'));
+  cultivationRealtime.publishSessionUpdate(sessionId, 'HARVEST_COMPLETED', { status: 'COMPLETED' });
+  return harvest;
 }
 
 async function getHarvest(harvestId) {
@@ -160,9 +103,6 @@ async function getOrderHarvestHistory(orderId) {
 
 module.exports = {
   createHarvest,
-  startHarvest,
-  recordYield,
-  completeHarvest,
   getHarvest,
   listHarvests,
   getOrderHarvestHistory,

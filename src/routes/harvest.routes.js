@@ -10,7 +10,7 @@ const adminOrFarmOperator = [authenticate, authorizeRoles(1, 2)];
  * /api/harvests:
  *   post:
  *     tags: [Harvests]
- *     summary: Create an in-progress harvest and record session yield
+ *     summary: Submit yield and complete the harvest and session
  *     security: [{ bearerAuth: [] }]
  *     requestBody:
  *       required: true
@@ -18,17 +18,17 @@ const adminOrFarmOperator = [authenticate, authorizeRoles(1, 2)];
  *         application/json:
  *           schema:
  *             type: object
- *             required: [sessionId, totalWeightKg, usableWeightKg, rejectedWeightKg]
+ *             additionalProperties: false
+ *             required: [sessionId, totalWeightKg, usableWeightKg, rejectedWeightKg, notes]
  *             properties:
  *               sessionId: { type: integer, minimum: 1, example: 15 }
  *               totalWeightKg: { type: number, minimum: 0 }
  *               usableWeightKg: { type: number, minimum: 0 }
  *               rejectedWeightKg: { type: number, minimum: 0 }
- *               qualityGrade: { type: string, maxLength: 20 }
  *               notes: { type: string, maxLength: 2000 }
  *     responses:
- *       201: { description: Harvest created and yield recorded }
- *       400: { description: Invalid session ID }
+ *       201: { description: Harvest completed and pending shipment created for DELIVERY }
+ *       400: { description: Invalid input or weights do not add up }
  *       401: { description: Missing or invalid JWT token }
  *       403: { description: Admin or Farm Operator role required }
  *       404: { description: Cultivation session not found }
@@ -66,89 +66,6 @@ router.post('/', adminOrFarmOperator, harvestController.create);
  *       403: { description: Admin or Farm Operator role required }
  */
 router.get('/admin', adminOrFarmOperator, harvestController.adminList);
-
-/**
- * @openapi
- * /api/harvests/{id}/start:
- *   post:
- *     tags: [Harvests]
- *     deprecated: true
- *     summary: Start a planned harvest and move its session into HARVESTING
- *     description: Requires a customer receiving method, a schedule for PICKUP, and no unresolved quality or HIGH-severity incidents. PICKUP means customer self-harvest at the farm; For DELIVERY, staff harvest and the system creates a shipment on harvest completion.
- *     security: [{ bearerAuth: [] }]
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema: { type: integer, minimum: 1 }
- *     responses:
- *       200: { description: Harvest started }
- *       400: { description: Invalid harvest ID }
- *       401: { description: Missing or invalid JWT token }
- *       403: { description: Admin or Farm Operator role required }
- *       404: { description: Harvest not found }
- *       409: { description: Invalid harvest or cultivation-session transition }
- */
-router.post('/:id/start', adminOrFarmOperator, harvestController.start);
-
-/**
- * @openapi
- * /api/harvests/{id}/yield:
- *   post:
- *     tags: [Harvests]
- *     deprecated: true
- *     summary: Record the actual yield of an in-progress harvest
- *     security: [{ bearerAuth: [] }]
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema: { type: integer, minimum: 1 }
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [totalWeightKg, usableWeightKg, rejectedWeightKg]
- *             properties:
- *               totalWeightKg: { type: number, minimum: 0, example: 5.2 }
- *               usableWeightKg: { type: number, minimum: 0, example: 4.8 }
- *               rejectedWeightKg: { type: number, minimum: 0, example: 0.4 }
- *               qualityGrade: { type: string, maxLength: 20, example: A }
- *               notes: { type: string, maxLength: 2000 }
- *     responses:
- *       200: { description: Actual yield recorded }
- *       400: { description: Invalid weight or classified weights do not equal total weight }
- *       401: { description: Missing or invalid JWT token }
- *       403: { description: Admin or Farm Operator role required }
- *       404: { description: Harvest not found }
- *       409: { description: Harvest is not in progress }
- */
-router.post('/:id/yield', adminOrFarmOperator, harvestController.recordYield);
-
-/**
- * @openapi
- * /api/harvests/{id}/complete:
- *   post:
- *     tags: [Harvests]
- *     summary: Complete an in-progress harvest after yield is recorded
- *     description: PICKUP completes the handover and session immediately. DELIVERY creates one PENDING shipment and keeps the session HARVESTING until the customer confirms receipt of the shipped order.
- *     security: [{ bearerAuth: [] }]
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema: { type: integer, minimum: 1 }
- *     responses:
- *       200: { description: Harvest completed and the receiving method applied }
- *       400: { description: Invalid harvest ID }
- *       401: { description: Missing or invalid JWT token }
- *       403: { description: Admin or Farm Operator role required }
- *       404: { description: Harvest not found }
- *       409: { description: Yield is missing or the harvest cannot transition to completed }
- */
-router.post('/:id/complete', adminOrFarmOperator, harvestController.complete);
 
 /**
  * @openapi

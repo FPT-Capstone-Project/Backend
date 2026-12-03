@@ -10,19 +10,7 @@ function loadHarvestService() {
   const model = {
     create: async (...args) => {
       calls.push(['create', args]);
-      return { harvest_id: 8, session_id: args[0], status: 'IN_PROGRESS' };
-    },
-    start: async (...args) => {
-      calls.push(['start', args]);
-      return { harvest_id: args[0], session_id: 15, status: 'IN_PROGRESS' };
-    },
-    recordYield: async (...args) => {
-      calls.push(['recordYield', args]);
-      return { harvest_id: args[0], session_id: 15, status: 'IN_PROGRESS' };
-    },
-    complete: async (...args) => {
-      calls.push(['complete', args]);
-      return { harvest_id: args[0], session_id: 15, status: 'COMPLETED' };
+      return { harvest_id: 8, session_id: args[0], status: 'COMPLETED' };
     },
     findById: async (...args) => {
       calls.push(['findById', args]);
@@ -50,93 +38,38 @@ function loadHarvestService() {
 
 function loadHarvestRequestService() {
   const modelPath = require.resolve('../src/models/harvestRequest.model');
-  const realtimePath = require.resolve('../src/services/cultivationRealtime.service');
   const servicePath = require.resolve('../src/services/harvestRequest.service');
   const calls = [];
-  const events = [];
   const model = {
     update: async (...args) => {
       calls.push(['update', args]);
       return { harvest_request_id: args[0], harvest_method: args[1].harvestMethod };
     },
-    complete: async (...args) => {
-      calls.push(['complete', args]);
-      return { harvest_request_id: args[0], session_id: 15, status: 'COMPLETED' };
-    },
   };
 
   delete require.cache[modelPath];
-  delete require.cache[realtimePath];
   delete require.cache[servicePath];
   require.cache[modelPath] = { exports: model };
-  require.cache[realtimePath] = {
-    exports: { publishSessionUpdate: (...args) => events.push(args) },
-  };
-  return { service: require('../src/services/harvestRequest.service'), calls, events };
+  return { service: require('../src/services/harvestRequest.service'), calls };
 }
 
-test('creates and advances a harvest with normalized identifiers', async () => {
+test('submits exactly the harvest quantity fields and publishes completion', async () => {
   const { service, calls, events } = loadHarvestService();
-
-  const created = await service.createHarvest({ sessionId: '15', totalWeightKg: 1, usableWeightKg: 1, rejectedWeightKg: 0 }, '2');
-  await assert.rejects(service.createHarvest({ sessionId: 15 }, 2), { statusCode: 400 });
-  await service.startHarvest('8', '2');
-  await service.completeHarvest('8', '2');
-
-  assert.deepEqual(created, { harvest_id: 8, session_id: 15, status: 'IN_PROGRESS' });
-  assert.deepEqual(calls, [
-    ['create', [15, { totalWeightKg: 1, usableWeightKg: 1, rejectedWeightKg: 0, qualityGrade: undefined, notes: undefined }, 2]],
-    ['start', [8, 2]],
-    ['complete', [8, 2]],
-  ]);
-  assert.deepEqual(events, [
-    [15, 'HARVEST_STARTED', { status: 'HARVESTING' }],
-    [15, 'HARVEST_COMPLETED'],
-  ]);
-  await assert.rejects(
-    () => service.createHarvest({ sessionId: 0 }),
-    { statusCode: 400, message: 'sessionId must be a positive integer' },
-  );
-});
-
-test('validates and normalizes an actual harvest yield before delegating', async () => {
-  const { service, calls, events } = loadHarvestService();
-
-  await service.recordYield('8', {
-    totalWeightKg: '5.2',
-    usableWeightKg: '4.8',
-    rejectedWeightKg: '0.4',
-    qualityGrade: 'a',
-    notes: 'Mushrooms developed evenly.',
-  }, '2');
-
-  assert.deepEqual(calls, [[
-    'recordYield',
-    [8, {
-      totalWeightKg: 5.2,
-      usableWeightKg: 4.8,
-      rejectedWeightKg: 0.4,
-      qualityGrade: 'A',
-      notes: 'Mushrooms developed evenly.',
-    }, 2],
-  ]]);
-  assert.deepEqual(events, [[15, 'HARVEST_YIELD_RECORDED']]);
-  await assert.rejects(
-    () => service.recordYield('8', {
-      totalWeightKg: -1,
-      usableWeightKg: 0,
-      rejectedWeightKg: 0,
-    }, '2'),
-    { statusCode: 400, message: 'totalWeightKg must be at least 0' },
-  );
-  await assert.rejects(
-    () => service.recordYield('8', {
-      totalWeightKg: 5,
-      usableWeightKg: 4.8,
-      rejectedWeightKg: 0.1,
-    }, '2'),
-    { statusCode: 400, message: 'usableWeightKg and rejectedWeightKg must equal totalWeightKg' },
-  );
+  const payload = { sessionId: 15, totalWeightKg: 1, usableWeightKg: 1, rejectedWeightKg: 0, notes: ' Good ' };
+  const created = await service.createHarvest(payload, '2');
+  assert.deepEqual(created, { harvest_id: 8, session_id: 15, status: 'COMPLETED' });
+  assert.deepEqual(calls, [['create', [15, {
+    totalWeightKg: 1, usableWeightKg: 1, rejectedWeightKg: 0, notes: 'Good',
+  }, 2]]]);
+  assert.deepEqual(events, [[15, 'HARVEST_COMPLETED', { status: 'COMPLETED' }]]);
+  for (const invalid of [
+    { sessionId: 15 }, { ...payload, sessionId: 0 }, { ...payload, qualityGrade: 'A' },
+    { ...payload, notes: null }, { ...payload, totalWeightKg: '1' },
+    { ...payload, usableWeightKg: Infinity }, { ...payload, rejectedWeightKg: -1 },
+  ]) {
+    await assert.rejects(service.createHarvest(invalid, 2), { statusCode: 400 });
+  }
+  assert.equal(calls.length, 1);
 });
 
 test('validates harvest list filters and delegates history lookups', async () => {
@@ -173,7 +106,7 @@ test('validates harvest list filters and delegates history lookups', async () =>
 });
 
 test('validates and normalizes pickup and delivery receiving requests', async () => {
-  const { service, calls, events } = loadHarvestRequestService();
+  const { service, calls } = loadHarvestRequestService();
   const customer = { user_id: 3, role_id: 3 };
 
   await service.updateHarvestRequest('6', {
@@ -182,7 +115,6 @@ test('validates and normalizes pickup and delivery receiving requests', async ()
     customerNote: 'Please prepare a basket.',
   }, customer);
   await service.updateHarvestRequest('6', { harvestMethod: 'delivery' }, customer);
-  await service.completeHarvestRequest('6', customer);
 
   assert.deepEqual(calls, [
     ['update', [6, {
@@ -195,9 +127,7 @@ test('validates and normalizes pickup and delivery receiving requests', async ()
       scheduledAt: undefined,
       customerNote: undefined,
     }, customer]],
-    ['complete', [6, customer]],
   ]);
-  assert.deepEqual(events, [[15, 'HARVEST_HANDOVER_COMPLETED', { status: 'COMPLETED' }]]);
   await assert.rejects(
     () => service.updateHarvestRequest('6', { harvestMethod: 'PICKUP' }, customer),
     { statusCode: 400, message: 'scheduledAt is required for PICKUP' },
