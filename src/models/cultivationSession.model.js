@@ -1,5 +1,6 @@
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
+const { enqueueHarvestReady } = require('./emailOutbox.model');
 
 const sessionFrom = `
   FROM cultivation_sessions s
@@ -705,6 +706,7 @@ async function notifyHarvestReady(client, sessionId, createdBy = null) {
      JOIN orders o ON o.order_id = oi.order_id
      WHERE s.session_id = $1`, [sessionId, createdBy],
   );
+  await enqueueHarvestReady(client, sessionId);
 }
 
 async function updateHarvestReadinessForAdmin(sessionId, data) {

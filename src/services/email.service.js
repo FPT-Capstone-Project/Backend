@@ -78,16 +78,36 @@ function createOtpEmailHtml({ heading, text: messageText, notice, otp, expiryTex
 </html>`;
 }
 
+function validateSmtp() {
+  if (!env.smtpHost || !env.smtpUser || !env.smtpPassword || !env.smtpFrom) {
+    throw Object.assign(new Error('SMTP_HOST, SMTP_USER, SMTP_PASSWORD and SMTP_FROM must be configured'), {
+      code: 'SMTP_CONFIGURATION',
+    });
+  }
+  if (!Number.isInteger(env.smtpPort) || env.smtpPort < 1 || env.smtpPort > 65535) {
+    throw Object.assign(new Error('SMTP_PORT must be a valid port number'), { code: 'SMTP_CONFIGURATION' });
+  }
+}
+
+function createSmtpTransport(options) {
+  return nodemailer.createTransport({
+    host: env.smtpHost,
+    port: env.smtpPort,
+    secure: env.smtpPort === 465,
+    requireTLS: env.smtpPort !== 465,
+    auth: {
+      user: env.smtpUser,
+      pass: env.smtpPassword,
+    },
+    ...options,
+  });
+}
+
 async function sendOtpEmail(to, otp, type, fullName) {
   const message = otpMessages[type];
   if (!message) throw new Error('Unsupported OTP type');
 
-  if (!env.smtpHost || !env.smtpUser || !env.smtpPassword || !env.smtpFrom) {
-    throw new Error('SMTP_HOST, SMTP_USER, SMTP_PASSWORD and SMTP_FROM must be configured');
-  }
-  if (!Number.isInteger(env.smtpPort) || env.smtpPort < 1 || env.smtpPort > 65535) {
-    throw new Error('SMTP_PORT must be a valid port number');
-  }
+  validateSmtp();
   const emailPattern = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
   if (!emailPattern.test(to)) {
     throw new Error('A valid recipient email address is required');
@@ -110,18 +130,7 @@ async function sendOtpEmail(to, otp, type, fullName) {
     fullName,
   });
 
-  const transporter = nodemailer.createTransport({
-    host: env.smtpHost,
-    port: env.smtpPort,
-    secure: env.smtpPort === 465,
-    requireTLS: env.smtpPort !== 465,
-    auth: {
-      user: env.smtpUser,
-      pass: env.smtpPassword,
-    },
-  });
-
-  return transporter.sendMail({
+  return createSmtpTransport().sendMail({
     from: env.smtpFrom,
     to,
     subject: message.subject,
@@ -130,6 +139,85 @@ async function sendOtpEmail(to, otp, type, fullName) {
   });
 }
 
+const currency = new Intl.NumberFormat('vi-VN', {
+  style: 'currency', currency: 'VND', maximumFractionDigits: 2,
+});
+const orderDate = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' });
+
+function paymentEmail({ customerName, orderCode, orderDate: createdAt, totalAmount, items }) {
+  return {
+    subject: 'SmartMush - Thanh toán đơn hàng thành công',
+    paragraphs: [
+      `Xin chào ${customerName},`,
+      'Cảm ơn bạn đã tin tưởng và sử dụng dịch vụ của SmartMush.',
+      'Chúng tôi xác nhận rằng đơn hàng của bạn đã được thanh toán thành công.',
+      'THÔNG TIN ĐƠN HÀNG',
+      [
+        `Mã đơn hàng: ${orderCode}`,
+        `Ngày đặt hàng: ${orderDate.format(new Date(createdAt))}`,
+        `Tổng tiền: ${currency.format(totalAmount)}`,
+        'Trạng thái thanh toán: PAID',
+      ].join('\n'),
+      'CHI TIẾT SẢN PHẨM',
+      ...items.map(({ name, quantity, unitPrice, subtotal }) => [
+        `Tên sản phẩm: ${name ?? '—'}`,
+        `Số lượng: ${quantity}`,
+        `Đơn giá: ${currency.format(unitPrice)}`,
+        `Thành tiền: ${currency.format(subtotal)}`,
+      ].join('\n')),
+      'Cảm ơn bạn đã đồng hành cùng SmartMush!',
+      'Trân trọng,\nSmartMush',
+    ],
+  };
+}
+
+function harvestReadyEmail({ customerName }) {
+  return {
+    subject: 'SmartMush - Phiên trồng đã sẵn sàng thu hoạch',
+    paragraphs: [
+      `Xin chào ${customerName},`,
+      'Chúng tôi vui mừng thông báo rằng nấm trong phiên trồng của bạn đã đạt trạng thái sẵn sàng thu hoạch.',
+      'Vui lòng đăng nhập vào ứng dụng SmartMush để xem thông tin phiên trồng và lựa chọn phương thức nhận nấm phù hợp:',
+      'PICKUP: Bạn đến trang trại để nhận nấm.',
+      'DELIVERY: Trang trại giao nấm đến địa chỉ của bạn.',
+      'Cảm ơn bạn đã đồng hành cùng SmartMush!',
+      'Đây là email tự động từ hệ thống SmartMush. Vui lòng không trả lời email này.',
+    ],
+  };
+}
+
+async function sendOutboxEmail(email) {
+  const recipient = email.recipient?.trim();
+  if (!recipient || !/^[^\s@<>,;:"\\]+@[^\s@<>,;:"\\]+\.[^\s@<>,;:"\\]+$/.test(recipient)) {
+    throw Object.assign(new Error('Invalid recipient'), { code: 'INVALID_RECIPIENT' });
+  }
+  validateSmtp();
+
+  const format = email.email_type === 'PAYMENT_PAID' ? paymentEmail : harvestReadyEmail;
+  const { subject, paragraphs } = format(email.payload);
+  const text = paragraphs.join('\n\n');
+  const body = paragraphs.map((paragraph) => `<p style="margin:0 0 16px">${escapeHtml(paragraph).replace(/\n/g, '<br>')}</p>`);
+  const html = `<!doctype html>
+<html lang="vi"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(subject)}</title></head>
+<body style="margin:0;padding:16px;background:#f4f6f4;color:#233326;font:16px/1.6 Arial,sans-serif">
+  <div style="max-width:560px;margin:auto;background:#fff;border-top:5px solid #2e7d32;padding:24px">
+    ${body.join('')}
+  </div>
+</body></html>`;
+
+  return createSmtpTransport({
+    connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 30_000,
+  }).sendMail({
+    from: { name: 'SmartMush', address: env.smtpFrom },
+    to: { address: recipient, name: '' },
+    subject,
+    text,
+    html,
+  });
+}
+
 module.exports = {
   sendOtpEmail,
+  sendOutboxEmail,
 };

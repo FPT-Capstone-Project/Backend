@@ -55,6 +55,7 @@ function loadPaymentModel({
     assignedTrayCount: 0,
     inventoryTransactions: 0,
     notifications: [],
+    receipts: [],
   };
 
   const client = {
@@ -85,7 +86,7 @@ function loadPaymentModel({
       if (statement.startsWith('SELECT oi.order_item_id, oi.quantity, oi.mushroom_type_id')) {
         return { rows: [{ order_item_id: 15, quantity: 1, mushroom_type_id: 9, duration_days: 20 }] };
       }
-      if (statement.startsWith('SELECT session_id FROM cultivation_sessions')) return { rows: [] };
+      if (statement.startsWith('SELECT s.order_item_id FROM cultivation_sessions')) return { rows: [] };
       if (statement.startsWith('SELECT reservation_id, order_item_id, quantity, spawn_quantity')) {
         return { rows: [state.reservation] };
       }
@@ -141,6 +142,10 @@ function loadPaymentModel({
       if (statement.startsWith('INSERT INTO cultivation_progress')) return { rows: [] };
       if (statement.startsWith('INSERT INTO notifications')) {
         state.notifications.push(statement.includes('PAYMENT_REFUND_REQUIRED') ? 'REFUND' : 'STARTED');
+        return { rows: [] };
+      }
+      if (statement.startsWith('INSERT INTO email_outbox')) {
+        state.receipts.push(values);
         return { rows: [] };
       }
       if (statement.startsWith("UPDATE orders SET payment_status = 'PAID', status = 'PROCESSING'")) {
@@ -207,6 +212,7 @@ test('fulfills a paid order once, consumes spawn, and records the OUT transactio
   assert.equal(state.inventoryTransactions, 1);
   assert.equal(state.reservation.status, 'CONSUMED');
   assert.deepEqual(state.notifications, ['STARTED']);
+  assert.deepEqual(state.receipts, [[21, 11]]);
 });
 
 test('acknowledges late payment but requests a refund when expired resources are unavailable', async () => {
@@ -233,6 +239,7 @@ test('acknowledges late payment but requests a refund when expired resources are
   assert.equal(state.inventoryTransactions, 0);
   assert.equal(state.reservation.status, 'EXPIRED');
   assert.deepEqual(state.notifications, ['REFUND']);
+  assert.equal(state.receipts.length, 0);
 });
 
 test('does not let an old payment consume a newer retry hold', async () => {

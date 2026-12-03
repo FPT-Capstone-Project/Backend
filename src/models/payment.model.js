@@ -1,5 +1,6 @@
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
+const { enqueuePaymentPaid } = require('./emailOutbox.model');
 const {
   assertCultivationCapacity,
   findLatestReservationForUpdate,
@@ -625,6 +626,7 @@ async function markPayosPaymentAsPaid(orderCode, paidAmount, reference) {
        WHERE order_id = $1 AND status = 'PENDING'`,
       [payment.order_id],
     );
+    await enqueuePaymentPaid(client, paidPayment.payment_id, payment.order_id);
     await client.query('COMMIT');
     if (receivedAmount > expectedAmount) {
       console.warn('PayOS overpayment received', {

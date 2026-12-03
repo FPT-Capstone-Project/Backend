@@ -29,10 +29,12 @@ function loadModels(db) {
   };
 }
 
-test('holds trays and spawn, then consumes both on successful PayOS payment', async () => {
+test('holds trays and spawn, then consumes both on successful PayOS payment', async (t) => {
   const db = new PGlite();
   try {
     await db.exec(`
+      CREATE TABLE users (user_id INTEGER PRIMARY KEY, email TEXT, full_name TEXT);
+      INSERT INTO users VALUES (7, 'customer@example.test', 'Customer');
       CREATE TABLE rental_packages (
         package_id SERIAL PRIMARY KEY,
         package_name VARCHAR NOT NULL,
@@ -183,6 +185,7 @@ test('holds trays and spawn, then consumes both on successful PayOS payment', as
       INSERT INTO spawn_inventory (mushroom_type_id, quantity) VALUES (1, 10);
     `);
 
+    await db.exec(require('node:fs').readFileSync('migrations/043_email_outbox.sql', 'utf8'));
     const { paymentModel } = loadModels(db);
     delete require.cache[require.resolve('../src/services/order.service')];
     const orderService = require('../src/services/order.service');
@@ -196,13 +199,46 @@ test('holds trays and spawn, then consumes both on successful PayOS payment', as
     const held = await db.query('SELECT quantity, spawn_quantity, status FROM tray_reservations');
     assert.deepEqual(held.rows[0], { quantity: 2, spawn_quantity: 4, status: 'HELD' });
 
+    await db.query(`INSERT INTO order_items (order_id, mushroom_type_id, quantity, unit_price, total_price)
+      VALUES ($1, 1, 3, 25, 75)`, [order.order_id]);
+    await db.query('UPDATE orders SET subtotal = 315, total_amount = 315 WHERE order_id = $1', [order.order_id]);
     const { payment } = await paymentModel.createOrGetPayosPayment(order.order_id, 7, 15);
     assert.equal(
       Number(payment.expires_at_epoch),
       Math.floor(new Date(payment.expires_at).getTime() / 1000),
     );
-    const paid = await paymentModel.markPayosPaymentAsPaid(payment.payment_id, 240, 'PAYOS-1');
+    assert.equal((await db.query('SELECT * FROM email_outbox')).rows.length, 0);
+    const failedAttempt = await paymentModel.markPayosPaymentAsPaid(payment.payment_id, 314, 'PAYOS-1');
+    assert.equal(failedAttempt, null);
+    assert.equal((await db.query('SELECT * FROM email_outbox')).rows.length, 0);
+    const paid = await paymentModel.markPayosPaymentAsPaid(payment.payment_id, 315, 'PAYOS-1');
     assert.equal(paid.status, 'PAID');
+    await paymentModel.markPayosPaymentAsPaid(payment.payment_id, 315, 'PAYOS-1');
+    const { rows: receipts } = await db.query('SELECT * FROM email_outbox');
+    assert.equal(receipts.length, 1);
+    const [receipt] = receipts;
+    assert.equal(receipt.recipient, 'customer@example.test');
+    assert.equal(receipt.status, 'PENDING');
+    assert.equal(receipt.reference_id, payment.payment_id);
+    assert.equal(receipt.payload.totalAmount, '315');
+    assert.deepEqual(receipt.payload.items, [
+      { name: 'Standard - Oyster', quantity: 2, unitPrice: '120', subtotal: '240' },
+      { name: 'Oyster', quantity: 3, unitPrice: '25', subtotal: '75' },
+    ]);
+
+    let smtpAvailable = false;
+    t.mock.method(require('../src/services/email.service'), 'sendOutboxEmail', async () => {
+      if (!smtpAvailable) throw Object.assign(new Error('SMTP rejected'), { responseCode: 451 });
+      return { accepted: ['customer@example.test'] };
+    });
+    const worker = require('../src/services/emailOutbox.worker');
+    await worker.run();
+    assert.equal((await db.query('SELECT status FROM payments')).rows[0].status, 'PAID');
+    assert.equal((await db.query('SELECT status FROM email_outbox')).rows[0].status, 'FAILED');
+    smtpAvailable = true;
+    await db.exec('UPDATE email_outbox SET next_attempt_at = CURRENT_TIMESTAMP');
+    await worker.run();
+    assert.deepEqual((await db.query('SELECT status, attempts FROM email_outbox')).rows, [{ status: 'SENT', attempts: 2 }]);
 
     const inventory = await db.query('SELECT quantity FROM spawn_inventory WHERE inventory_id = 1');
     const reservation = await db.query('SELECT status FROM tray_reservations');
