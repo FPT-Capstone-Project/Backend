@@ -7,7 +7,7 @@ const sessionSelect = `
          COALESCE((SELECT it.quantity::int FROM inventory_transactions it
              WHERE it.session_id = s.session_id AND it.transaction_type = 'OUT'
              ORDER BY it.transaction_id LIMIT 1), oi.quantity * 2) AS spawn_quantity, oi.mushroom_type_id,
-         mt.name AS mushroom_name, o.order_id, o.user_id, o.payment_status,
+         mt.name AS mushroom_name, o.order_id, o.user_id, o.payment_status, o.status AS order_status,
          u.full_name AS customer_name, u.email AS customer_email,
          EXISTS (
            SELECT 1 FROM inventory_transactions it
@@ -72,6 +72,12 @@ async function lockSession(client, sessionId) {
   return result.rows[0] || null;
 }
 
+function ensureInspectionWritable(sessionStatus, orderStatus) {
+  if (sessionStatus === 'COMPLETED' || orderStatus === 'COMPLETED') {
+    throw new AppError('Spawn inspections for completed orders or sessions are read-only', 409);
+  }
+}
+
 async function issueReplacementStock(client, session, quantity, notes) {
   const inventory = await client.query(
     `SELECT inventory_id, quantity
@@ -117,6 +123,7 @@ async function createInspection(sessionId, inspectedBy, data) {
     await client.query('BEGIN');
     const session = await lockSession(client, sessionId);
     if (!session) throw new AppError('Cultivation session not found', 404);
+    ensureInspectionWritable(session.status, session.order_status);
     if (session.payment_status !== 'PAID') {
       throw new AppError('Only paid sessions can be inspected', 409);
     }
@@ -204,6 +211,7 @@ async function updateInspection(sessionId, inspectionId, data) {
     await client.query('BEGIN');
     const session = await lockSession(client, sessionId);
     if (!session) throw new AppError('Cultivation session not found', 404);
+    ensureInspectionWritable(session.status, session.order_status);
     if (session.payment_status !== 'PAID') {
       throw new AppError('Only paid sessions can be inspected', 409);
     }
@@ -301,7 +309,7 @@ async function replaceAbnormalSpawn(inspectionId, quantity) {
     const result = await client.query(
       `SELECT si.inspection_id, si.session_id, si.stage, si.abnormal_quantity,
               si.replacement_quantity, s.status AS session_status,
-              s.mushroom_type_id, o.payment_status
+              s.mushroom_type_id, o.payment_status, o.status AS order_status
        FROM spawn_inspections si
        INNER JOIN cultivation_sessions s ON s.session_id = si.session_id
        INNER JOIN order_items oi ON oi.order_item_id = s.order_item_id
@@ -312,6 +320,7 @@ async function replaceAbnormalSpawn(inspectionId, quantity) {
     );
     const inspection = result.rows[0];
     if (!inspection) throw new AppError('Spawn inspection not found', 404);
+    ensureInspectionWritable(inspection.session_status, inspection.order_status);
     if (inspection.payment_status !== 'PAID') {
       throw new AppError('Only paid sessions can issue replacement spawn', 409);
     }
@@ -372,19 +381,33 @@ async function findInspectionHistory(sessionId) {
 
 async function findInspectionForImage(inspectionId) {
   const result = await pool.query(
-    `SELECT inspection_id, session_id FROM spawn_inspections WHERE inspection_id = $1`,
+    `SELECT si.inspection_id, s.session_id, s.status, o.status AS order_status
+     FROM spawn_inspections si
+     JOIN cultivation_sessions s ON s.session_id = si.session_id
+     JOIN order_items oi ON oi.order_item_id = s.order_item_id
+     JOIN orders o ON o.order_id = oi.order_id
+     WHERE si.inspection_id = $1`,
     [inspectionId],
   );
-  return result.rows[0] || null;
+  const inspection = result.rows[0];
+  if (inspection) ensureInspectionWritable(inspection.status, inspection.order_status);
+  return inspection || null;
 }
 
 async function createImage(inspectionId, imageUrl, caption) {
   const result = await pool.query(
     `INSERT INTO spawn_inspection_images (inspection_id, image_url, caption)
-     VALUES ($1, $2, $3)
+     SELECT si.inspection_id, $2, $3
+     FROM spawn_inspections si
+     JOIN cultivation_sessions s ON s.session_id = si.session_id
+     JOIN order_items oi ON oi.order_item_id = s.order_item_id
+     JOIN orders o ON o.order_id = oi.order_id
+     WHERE si.inspection_id = $1 AND s.status <> 'COMPLETED' AND o.status <> 'COMPLETED'
+     FOR SHARE OF s, o
      RETURNING *`,
     [inspectionId, imageUrl, caption ?? null],
   );
+  if (!result.rows.length) throw new AppError('Spawn inspection is no longer writable', 409);
   return result.rows[0];
 }
 
