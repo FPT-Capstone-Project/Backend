@@ -373,6 +373,33 @@ test('updating a spawn inspection corrects replacement inventory transactionally
   }
 });
 
+test('completed orders and sessions preserve inspections as read-only history', async () => {
+  const db = await setupWorkflowDatabase();
+  try {
+    const model = loadModel(db);
+    await model.changeStage(1, 'SPAWN_RESTING');
+    const payload = {
+      totalChecked: 6, normalQuantity: 5, warningQuantity: 0,
+      abnormalQuantity: 1, replacementQuantity: 0, condition: 'ABNORMAL',
+    };
+    const { inspection_id: id } = await model.createInspection(1, 1, payload);
+    for (const complete of [
+      "UPDATE orders SET status = 'COMPLETED'",
+      "UPDATE orders SET status = 'PROCESSING'; UPDATE cultivation_sessions SET status = 'COMPLETED'",
+    ]) {
+      await db.exec(complete);
+      await assert.rejects(() => model.createInspection(1, 1, payload), /read-only/);
+      await assert.rejects(() => model.updateInspection(1, id, payload), /read-only/);
+      await assert.rejects(() => model.replaceAbnormalSpawn(id, 1), /read-only/);
+      await assert.rejects(() => model.findInspectionForImage(id), /read-only/);
+      await assert.rejects(() => model.createImage(id, 'image-url', null), { statusCode: 409 });
+      assert.equal((await model.findInspectionHistory(1))[0].inspection_id, id);
+    }
+  } finally {
+    await db.close();
+  }
+});
+
 test('new two-spawn trays require inspection of exactly the allocated spawn', async () => {
   const db = await setupWorkflowDatabase();
   try {
