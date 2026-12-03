@@ -14,12 +14,10 @@ function createService(repo = repository, transport = mqtt,
  const online = f => transport.isReady() && f.reported_status !== 'offline'
   && f.last_seen_at && now() - new Date(f.last_seen_at).getTime() >= 0
   && now() - new Date(f.last_seen_at).getTime() <= 60000;
- function hardware(f, config) {
-  let limits = {};
-  try { limits = JSON.parse(env.FAN_AUTO_VERIFIED_WATCHDOGS || '{}'); } catch { /* Not verified. */ }
-  const limit = limits?.[`${f.master_identifier}/${f.fan_ssr_channel}`];
-  return env.FAN_AUTO_REAL_ENABLED === 'true' && !!config
-   && Number.isSafeInteger(limit) && limit <= 86400000 && limit >= config.run_minutes * 60000;
+ function realRunBlocker(f) {
+  if (env.FAN_AUTO_REAL_ENABLED !== 'true') return 'Backend chưa bật chế độ AUTO cho quạt thật (FAN_AUTO_REAL_ENABLED).';
+  if (!online(f)) return 'Hãy kiểm tra kết nối MQTT và bộ điều khiển tầng. AUTO cần tín hiệu trực tuyến trong 60 giây gần nhất.';
+  return null;
  }
  function mapped(f) {
   if (f.status !== 'ACTIVE' || !f.fan_ssr_channel) throw new AppError('Cần tầng đang hoạt động và đã gán kênh quạt',409);
@@ -61,8 +59,8 @@ function createService(repo = repository, transport = mqtt,
   validateStart(f, config, dryRun) {
    if(!config.fan_enabled)return;
    mapped(f);
-   if(!dryRun && (!online(f) || !hardware(f,{run_minutes:config.fan_run_minutes})))
-    throw new AppError('Quạt chưa trực tuyến hoặc chưa xác minh bộ tự ngắt phù hợp thời gian chạy',409);
+   const blocker = !dryRun && realRunBlocker(f);
+   if (blocker) throw new AppError(blocker,409);
   },
   initialRuntime(f, config) {
    return {fan_state:config.fan_enabled?'OFF_PENDING':'STOPPED',fan_after_off:'RUN',
@@ -91,8 +89,9 @@ function createService(repo = repository, transport = mqtt,
     if(c.state==='OFF_PENDING') return processOff(id,f,c);
     if(!c.enabled) return off(id,c,'STOP');
     if(!canActuate()) return;
-    if(!c.dry_run && (!online(f) || !hardware(f,c))) {
-     c=await off(id,c,'REST','Mất kết nối hoặc cấu hình tự ngắt chưa hợp lệ; đang chờ xác nhận quạt tắt');
+    const blocker = !c.dry_run && realRunBlocker(f);
+    if(blocker) {
+     c=await off(id,c,'REST',blocker + ' Đang chờ xác nhận quạt tắt.');
      return processOff(id,f,c);
     }
     if(c.master_id!==f.master_id || c.channel!==f.fan_ssr_channel || f.status!=='ACTIVE')

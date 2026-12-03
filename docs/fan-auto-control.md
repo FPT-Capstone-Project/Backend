@@ -31,11 +31,10 @@ cho các tầng đã có cấu hình AUTO, rồi xóa hai bảng quạt cũ. Qu�
 
 ## Điều khiển thiết bị
 
-Giữ kiểm tra an toàn phun sương hiện có. Để chạy quạt thật, cần thiết bị trực tuyến
-và khai báo `FAN_AUTO_REAL_ENABLED=true`, `FAN_AUTO_VERIFIED_WATCHDOGS`, ví dụ
-`{"master01/4":300000}` chỉ sau khi xác minh bộ tự ngắt của kênh 4 trong 5 phút.
-Đây là khai báo khả năng đã kiểm chứng, không lập trình watchdog cho firmware.
-Thời gian chạy không được vượt giới hạn tự ngắt đã khai báo.
+Để chạy quạt thật, bật `FAN_AUTO_REAL_ENABLED=true` và kết nối bộ điều khiển tầng.
+Backend gửi lệnh bật/tắt theo thời gian chạy/nghỉ đã lưu cho từng tầng.
+Nếu worker ngừng hoạt động trong khi quạt đang bật và ESP32 vẫn kết nối MQTT,
+quạt có thể tiếp tục chạy đến khi nhận lệnh tắt.
 
 Quạt xác nhận OFF trước ON; chỉ phản hồi trực tiếp mới được chấp nhận. Hạn bật
 không kéo dài theo phản hồi chậm. Thiếu xác nhận ON sau 5 giây sẽ yêu cầu OFF.
@@ -45,4 +44,4 @@ xác nhận OFF rồi nghỉ đủ chu kỳ; không chạy bù. Dừng hoặc OF
 và gán lại thiết bị đến khi xác nhận tắt hoàn tất.
 
 Kiểm thử phần mềm dùng cơ sở dữ liệu cô lập và MQTT giả lập. Cần kiểm tra phản hồi,
-chu kỳ, dừng, mất MQTT và bộ tự ngắt trên thiết bị thật trước vận hành.
+chu kỳ, dừng và mất MQTT trên thiết bị thật trước vận hành.
