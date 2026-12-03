@@ -526,7 +526,19 @@ async function findAllCustomerSessions(userId, pagination, status) {
               LEFT JOIN cultivation_floors f ON f.floor_id = t.floor_id
               LEFT JOIN tray_positions p ON p.position_id = t.position_id
               WHERE st.session_id = s.session_id
-            ), '[]'::json) AS trays
+            ), '[]'::json) AS trays,
+            COALESCE((
+              SELECT json_agg(json_build_object(
+                'progress_id', cp.progress_id,
+                'stage', cp.current_stage,
+                'progress', cp.progress_percent,
+                'condition', cp.condition,
+                'description', cp.description,
+                'timestamp', cp.updated_at
+              ) ORDER BY cp.updated_at ASC)
+              FROM cultivation_progress cp
+              WHERE cp.session_id = s.session_id
+            ), '[]'::json) AS spawn_progress_history
      FROM cultivation_sessions s
      INNER JOIN order_items oi ON oi.order_item_id = s.order_item_id
      INNER JOIN orders o ON o.order_id = oi.order_id
@@ -564,7 +576,19 @@ async function findCustomerSessions(orderId, userId, isAdmin = false) {
               FROM cultivation_session_trays st
               INNER JOIN cultivation_trays t ON t.tray_id = st.tray_id
               WHERE st.session_id = s.session_id AND st.status = 'ACTIVE'
-            ), '[]'::json) AS assigned_trays
+            ), '[]'::json) AS assigned_trays,
+            COALESCE((
+              SELECT json_agg(json_build_object(
+                'progress_id', cp.progress_id,
+                'stage', cp.current_stage,
+                'progress', cp.progress_percent,
+                'condition', cp.condition,
+                'description', cp.description,
+                'timestamp', cp.updated_at
+              ) ORDER BY cp.updated_at ASC)
+              FROM cultivation_progress cp
+              WHERE cp.session_id = s.session_id
+            ), '[]'::json) AS spawn_progress_history
      FROM cultivation_sessions s
      INNER JOIN order_items oi ON oi.order_item_id = s.order_item_id
      INNER JOIN orders o ON o.order_id = oi.order_id
