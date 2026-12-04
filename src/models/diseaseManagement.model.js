@@ -280,12 +280,13 @@ async function findIssues({ status, severity, sessionId, limit, offset } = {}) {
              WHERE ec.issue_id = ci.issue_id
              ORDER BY ec.created_at DESC, ec.consultation_id DESC LIMIT 1) AS latest_consultation_id,
             COALESCE(st.session_id, spawn_session.session_id) AS session_id,
-            st.tray_id, mt.name AS mushroom_name, reporter.full_name AS reported_by_name
+            st.tray_id, oi.order_id, mt.name AS mushroom_name, reporter.full_name AS reported_by_name
      FROM cultivation_issues ci
      LEFT JOIN cultivation_session_trays st ON st.session_tray_id = ci.session_tray_id
      LEFT JOIN spawn_inspections si ON si.inspection_id = ci.spawn_inspection_id
      LEFT JOIN cultivation_sessions spawn_session ON spawn_session.session_id = si.session_id
      LEFT JOIN cultivation_sessions s ON s.session_id = COALESCE(st.session_id, spawn_session.session_id)
+     LEFT JOIN order_items oi ON oi.order_item_id = s.order_item_id
      LEFT JOIN mushroom_types mt ON mt.mushroom_type_id = s.mushroom_type_id
      LEFT JOIN users reporter ON reporter.user_id = ci.reported_by
      ${where}
@@ -589,13 +590,15 @@ async function findConsultations({ status, limit, offset } = {}) {
   const pageValues = [...values, limit, offset];
   const result = await pool.query(
     `SELECT ec.*, ci.title AS issue_title, ci.severity, ci.status AS issue_status,
-            ci.issue_type, COALESCE(st.session_id, ssi.session_id) AS session_id,
+            ci.issue_type, COALESCE(st.session_id, ssi.session_id) AS session_id, oi.order_id,
             reporter.full_name AS reported_by_name, expert.full_name AS expert_name
      FROM expert_consultations ec
      INNER JOIN cultivation_issues ci ON ci.issue_id = ec.issue_id
      LEFT JOIN cultivation_session_trays st ON st.session_tray_id = ci.session_tray_id
      LEFT JOIN spawn_inspections spi ON spi.inspection_id = ci.spawn_inspection_id
      LEFT JOIN cultivation_sessions ssi ON ssi.session_id = spi.session_id
+     LEFT JOIN cultivation_sessions s ON s.session_id = COALESCE(st.session_id, ssi.session_id)
+     LEFT JOIN order_items oi ON oi.order_item_id = s.order_item_id
      LEFT JOIN users reporter ON reporter.user_id = ci.reported_by
      LEFT JOIN users expert ON expert.user_id = ec.expert_id
      ${where}
@@ -610,7 +613,7 @@ async function findConsultation(consultationId) {
   const result = await pool.query(
     `SELECT ec.*, ci.reported_by, ci.title AS issue_title, ci.status AS issue_status,
             ci.severity, COALESCE(st.session_id, ssi.session_id) AS session_id,
-            o.user_id AS customer_id, expert.full_name AS expert_name, reporter.full_name AS reported_by_name
+            o.order_id, o.user_id AS customer_id, expert.full_name AS expert_name, reporter.full_name AS reported_by_name
      FROM expert_consultations ec
      INNER JOIN cultivation_issues ci ON ci.issue_id = ec.issue_id
      LEFT JOIN users expert ON expert.user_id = ec.expert_id
