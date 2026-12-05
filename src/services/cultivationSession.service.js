@@ -2,6 +2,7 @@ const cultivationSessionModel = require('../models/cultivationSession.model');
 const cloudinaryService = require('./cloudinary.service');
 const cultivationRealtime = require('./cultivationRealtime.service');
 const AppError = require('../utils/app-error');
+const { getProgressPercentForStage } = require('../utils/cultivation-progress-percent');
 
 const SESSION_STATUSES = [
   'PENDING',
@@ -87,22 +88,6 @@ function parseText(value, fieldName, { required = false, maxLength = 1000 } = {}
     throw new AppError(`${fieldName} must be at most ${maxLength} characters`, 400);
   }
   return text;
-}
-
-function parseDecimal(value, fieldName, { min, max } = {}) {
-  if ((typeof value !== 'number' && typeof value !== 'string')
-    || (typeof value === 'string' && value.trim() === '')) {
-    throw new AppError(`${fieldName} must be a number`, 400);
-  }
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) throw new AppError(`${fieldName} must be a number`, 400);
-  if (min !== undefined && parsed < min) {
-    throw new AppError(`${fieldName} must be at least ${min}`, 400);
-  }
-  if (max !== undefined && parsed > max) {
-    throw new AppError(`${fieldName} must be at most ${max}`, 400);
-  }
-  return parsed;
 }
 
 function parsePagination(query = {}) {
@@ -291,9 +276,8 @@ async function assignTraysForAdmin(sessionId, payload = {}) {
 }
 
 async function updateGrowthForAdmin(sessionId, payload = {}) {
-  const progressPercent = parseDecimal(payload.progressPercent ?? payload.progress_percent,
-    'progressPercent', { min: 0, max: 100 });
   const currentStage = parseGrowthStage(payload.growthStatus ?? payload.growth_status, 'growthStatus');
+  const progressPercent = getProgressPercentForStage(currentStage);
   const expectedHarvestDate = payload.expectedHarvestDate ?? payload.expected_harvest_date;
   if (expectedHarvestDate !== undefined) {
     if (typeof expectedHarvestDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(expectedHarvestDate)

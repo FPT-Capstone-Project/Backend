@@ -141,6 +141,7 @@ async function setupWorkflowDatabase() {
       progress_percent NUMERIC NOT NULL,
       start_date DATE,
       expected_harvest_date DATE,
+      condition TEXT,
       description TEXT,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
@@ -257,7 +258,7 @@ test('farm workflow qualifies spawn without assigning trays or activating cultiv
     const trays = await db.query("SELECT status FROM cultivation_trays ORDER BY tray_id");
     const assignments = await db.query('SELECT COUNT(*)::int AS count FROM cultivation_session_trays');
     const progress = await db.query(
-      'SELECT current_stage FROM cultivation_progress ORDER BY progress_id',
+      'SELECT current_stage, progress_percent FROM cultivation_progress ORDER BY progress_id',
     );
     assert.equal(session.rows[0].status, 'READY_FOR_CULTIVATION');
     assert.deepEqual(statusNotifications.rows.map((row) => row.title), [
@@ -272,6 +273,7 @@ test('farm workflow qualifies spawn without assigning trays or activating cultiv
       'THERMAL_SHOCK',
       'READY_FOR_CULTIVATION',
     ]);
+    assert.deepEqual(progress.rows.map((row) => Number(row.progress_percent)), [10, 20, 45]);
 
     const customerSessions = await model.findCustomerSessions(1, 2);
     const customerProgress = await model.findCustomerProgress(1, 2);

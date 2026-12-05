@@ -1,5 +1,6 @@
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
+const { getProgressPercentForStage } = require('../utils/cultivation-progress-percent');
 
 const sessionSelect = `
   SELECT s.session_id, s.status, s.harvest_status, s.start_at, s.harvest_date, s.duration_days,
@@ -475,8 +476,14 @@ async function changeStage(sessionId, nextStage) {
          session_id, current_stage, progress_percent, start_date,
          expected_harvest_date, description
        )
-       VALUES ($1, $2, 0, CURRENT_DATE, $3, $4)`,
-      [sessionId, nextStage, updated.rows[0].harvest_date, `Spawn stage changed to ${nextStage}`],
+       VALUES ($1, $2, $5, CURRENT_DATE, $3, $4)`,
+      [
+        sessionId,
+        nextStage,
+        updated.rows[0].harvest_date,
+        `Spawn stage changed to ${nextStage}`,
+        getProgressPercentForStage(nextStage),
+      ],
     );
     const stageMessages = {
        SPAWN_RESTING: {
@@ -527,7 +534,7 @@ async function findAllCustomerSessions(userId, pagination, status) {
     [userId],
   );
   const result = await pool.query(
-    `SELECT s.session_id, o.order_id, s.status, s.harvest_status, s.start_at, s.end_at,
+  `SELECT s.session_id, o.order_id, s.status, s.harvest_status, s.start_at, s.end_at,
             mt.name AS mushroom_name, oi.quantity AS tray_quantity,
             COALESCE((
               SELECT json_agg(json_build_object(
@@ -578,7 +585,8 @@ async function findCustomerSessions(orderId, userId, isAdmin = false) {
   const ownerFilter = isAdmin ? '' : 'AND o.user_id = $2';
   const values = isAdmin ? [orderId] : [orderId, userId];
   const result = await pool.query(
-    `SELECT s.session_id, s.mushroom_type_id, s.status, s.harvest_status, s.harvest_ready_at, s.start_at, s.end_at, s.harvest_date,
+    `SELECT s.session_id, s.mushroom_type_id, s.status, s.harvest_status,
+            s.harvest_ready_at, s.start_at, s.end_at, s.harvest_date,
             s.harvest_date AS expected_harvest_date, s.duration_days,
             oi.order_item_id, oi.quantity AS tray_quantity, COALESCE((SELECT it.quantity::int FROM inventory_transactions it
              WHERE it.session_id = s.session_id AND it.transaction_type = 'OUT'

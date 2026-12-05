@@ -409,8 +409,8 @@ router.get('/admin/:sessionId/incidents', adminOrFarmOperator, cultivationSessio
  *     summary: Update current mushroom growth condition and progress
  *     description: |
  *       Select a growth status from Examples below, then click Try it out to send the request.
- *       Example percentages are testing and operational guidelines, not validation constraints between growthStatus and progressPercent.
- *       progressPercent must be between 0 and 100 and cannot decrease from the previous update.
+ *       progressPercent is assigned by the backend from growthStatus; clients do not need to provide it.
+ *       Mapped percentages are FRUITING_INITIATION 55, PINNING 65, YOUNG_FRUITING 75, and MATURATION 90.
  *       growthStatus corresponds to the four WF-03 stages in order: FRUITING_INITIATION, PINNING, YOUNG_FRUITING, and MATURATION.
  *       condition describes the observed condition, for example NORMAL. notes is optional. expectedHarvestDate optionally updates the forecast (YYYY-MM-DD), records it in history, and notifies the customer. New growth observations reset readiness and require a fresh assessment.
  *       A session-level growth update requires reassessment. Tray growth recorded via QR or daily inspection can set HARVEST_READY when all required trays reach MATURATION and there are no blocking issues.
@@ -427,26 +427,26 @@ router.get('/admin/:sessionId/incidents', adminOrFarmOperator, cultivationSessio
  *         application/json:
  *           schema:
  *             type: object
- *             required: [growthStatus, progressPercent, condition]
+ *             required: [growthStatus, condition]
  *             properties:
  *               growthStatus: { type: string, enum: [FRUITING_INITIATION, PINNING, YOUNG_FRUITING, MATURATION], example: FRUITING_INITIATION }
- *               progressPercent: { type: number, minimum: 0, maximum: 100, example: 10 }
+ *               progressPercent: { type: number, deprecated: true, description: Ignored; automatically assigned from growthStatus. }
  *               condition: { type: string, minLength: 1, maxLength: 500, example: NORMAL }
  *               notes: { type: string, maxLength: 1000 }
  *               expectedHarvestDate: { type: string, format: date, example: 2026-11-10 }
  *           examples:
  *             FRUITING_INITIATION:
  *               summary: FRUITING_INITIATION
- *               value: { growthStatus: FRUITING_INITIATION, progressPercent: 10, condition: NORMAL, notes: Spawn has been placed on the assigned trays and fruiting initiation has started. }
+ *               value: { growthStatus: FRUITING_INITIATION, condition: NORMAL, notes: Spawn has been placed on the assigned trays and fruiting initiation has started. }
  *             PINNING:
  *               summary: PINNING
- *               value: { growthStatus: PINNING, progressPercent: 30, condition: NORMAL, notes: Initial mushroom pins are appearing normally. }
+ *               value: { growthStatus: PINNING, condition: NORMAL, notes: Initial mushroom pins are appearing normally. }
  *             YOUNG_FRUITING:
  *               summary: YOUNG_FRUITING
- *               value: { growthStatus: YOUNG_FRUITING, progressPercent: 60, condition: NORMAL, notes: Young fruiting bodies are developing normally. }
+ *               value: { growthStatus: YOUNG_FRUITING, condition: NORMAL, notes: Young fruiting bodies are developing normally. }
  *             MATURATION:
  *               summary: MATURATION
- *               value: { growthStatus: MATURATION, progressPercent: 90, condition: NORMAL, notes: Mushrooms are approaching the expected mature condition and should be evaluated for harvest readiness. }
+ *               value: { growthStatus: MATURATION, condition: NORMAL, notes: Mushrooms are approaching the expected mature condition and should be evaluated for harvest readiness. }
  *     responses:
  *       200: { description: Growth history recorded; session remains CULTIVATING }
  *       400: { description: Invalid input }
