@@ -418,37 +418,32 @@ async function changeStage(sessionId, nextStage) {
     await client.query('BEGIN');
     const session = await lockSession(client, sessionId);
     if (!session) throw new AppError('Cultivation session not found', 404);
-    const spawnStages = [
-      'SPAWN_RESTING',
-      'MYCELIAL_DEVELOPMENT',
-      'THERMAL_SHOCK',
-      'READY_FOR_CULTIVATION',
-    ];
-    if (!spawnStages.includes(nextStage)) {
-      throw new AppError('Invalid spawn stage', 400);
-    }
-    if (![
-      'PENDING',
-      'SPAWN_RESTING',
-      'MYCELIAL_DEVELOPMENT',
-      'THERMAL_SHOCK',
-      'READY_FOR_CULTIVATION',
-    ].includes(session.status)) {
-      throw new AppError('Only sessions in the spawn workflow can change stage', 409);
-    }
     if (session.payment_status !== 'PAID') {
       throw new AppError('Only paid sessions can change stage', 409);
     }
 
-    const stockOut = await client.query(
-      `SELECT transaction_id
-       FROM inventory_transactions
-       WHERE session_id = $1 AND transaction_type = 'OUT'
-       LIMIT 1`,
-      [sessionId],
-    );
-    if (!stockOut.rows[0]) {
-      throw new AppError('Spawn inventory has not been issued for this session', 409);
+    // Resting and incubation are one phase; retain both existing DB values for compatibility.
+    const transitions = {
+      PENDING: ['SPAWN_RESTING', 'MYCELIAL_DEVELOPMENT'],
+      SPAWN_RESTING: ['THERMAL_SHOCK'],
+      MYCELIAL_DEVELOPMENT: ['THERMAL_SHOCK'],
+      THERMAL_SHOCK: ['READY_FOR_CULTIVATION'],
+    };
+    if (!transitions[session.status]?.includes(nextStage)) {
+      throw new AppError(`Cannot change session from ${session.status} to ${nextStage}`, 409);
+    }
+
+    if (session.status === 'PENDING') {
+      const stockOut = await client.query(
+        `SELECT transaction_id
+         FROM inventory_transactions
+         WHERE session_id = $1 AND transaction_type = 'OUT'
+         LIMIT 1`,
+        [sessionId],
+      );
+      if (!stockOut.rows[0]) {
+        throw new AppError('Spawn inventory has not been issued for this session', 409);
+      }
     }
 
     if (nextStage === 'THERMAL_SHOCK') {
