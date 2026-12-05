@@ -63,6 +63,7 @@ async function setupDatabase() {
       session_tray_id SERIAL PRIMARY KEY,
       session_id INTEGER NOT NULL,
       tray_id INTEGER NOT NULL,
+      notes TEXT,
       assigned_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
       status TEXT NOT NULL
     );
@@ -324,6 +325,10 @@ test('WF-03 assigns only Farm Operator selected trays, activates cultivation, re
       (await db.query('SELECT current_stage FROM cultivation_progress')).rows[0].current_stage,
       'FRUITING_INITIATION',
     );
+    assert.equal(
+      Number((await db.query('SELECT progress_percent FROM cultivation_progress')).rows[0].progress_percent),
+      55,
+    );
 
     const sessionTrayId = assignment.assigned_trays[0].session_tray_id;
     for (const [growthStage, growthProgress] of [
@@ -342,6 +347,10 @@ test('WF-03 assigns only Farm Operator selected trays, activates cultivation, re
       progressHistory.map((progress) => progress.current_stage),
       ['FRUITING_INITIATION', 'PINNING', 'YOUNG_FRUITING', 'MATURATION'],
     );
+    assert.deepEqual(
+      progressHistory.map((progress) => Number(progress.progress_percent)),
+      [55, 65, 75, 90],
+    );
     await assert.rejects(
       () => model.updateGrowthForAdmin(1, { currentStage: 'PINNING', progressPercent: 100, condition: 'NORMAL' }),
       { statusCode: 409, message: 'Mature growth cannot move back to growing' },
@@ -350,6 +359,7 @@ test('WF-03 assigns only Farm Operator selected trays, activates cultivation, re
     const harvestReady = await model.updateHarvestReadinessForAdmin(1, { harvestReady: true, notes: 'Ready after assessment' });
     assert.equal(harvestReady.status, 'CULTIVATING');
     assert.equal(harvestReady.harvest_status, 'HARVEST_READY');
+    assert.equal(Number((await model.findProgressForAdmin(1)).at(-1).progress_percent), 95);
     assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM harvests')).rows[0].count, 0);
 
     const incident = await model.createIncidentForAdmin(1, {
@@ -385,7 +395,8 @@ test('growth history and separate readiness preserve lifecycle rules and atomici
     const history = await model.findProgressForAdmin(1);
     assert.equal(history.at(-1).description, 'Wait for size');
     assert.equal(history.at(-1).condition, 'NORMAL');
-    await assert.rejects(() => model.updateGrowthForAdmin(1, { ...growing, progressPercent: 99 }), { statusCode: 409 });
+    const ignoredClientPercent = await model.updateGrowthForAdmin(1, { ...growing, progressPercent: 99 });
+    assert.equal(Number(ignoredClientPercent.progress_percent), 75);
     await model.updateGrowthForAdmin(1, { ...growing, currentStage: 'MATURATION', notes: 'Mature' });
     const beforeInspection = (await model.findProgressForAdmin(1)).length;
     const sessionTrayId = assignment.assigned_trays[0].session_tray_id;
@@ -474,6 +485,19 @@ test('explicit floor is enforced and assignment failures leave lifecycle untouch
   } finally { await db.close(); }
 });
 
+test('cancelling a session appends its last progress percentage with the cancellation event', async () => {
+  const db = await setupDatabase();
+  try {
+    const model = loadModel(db);
+    const cancelled = await model.cancelForAdmin(1, 'Unable to continue');
+    assert.equal(cancelled.session.status, 'CANCELLED');
+    const latest = (await model.findProgressForAdmin(1)).at(-1);
+    assert.equal(latest.current_stage, 'CANCELLED');
+    assert.equal(Number(latest.progress_percent), 45);
+    assert.match(latest.description, /Unable to continue/);
+  } finally { await db.close(); }
+});
+
 test('WF-03 forecast history, quality blockers and readiness reassessment', async () => {
   const db = await setupDatabase();
   try {
@@ -502,6 +526,6 @@ test('WF-03 forecast history, quality blockers and readiness reassessment', asyn
     assert.equal((await db.query('SELECT count(*)::int AS n FROM notifications')).rows[0].n, 5);
     const history = await model.findProgressForAdmin(1);
     assert.equal(history.length, 4);
-    assert.equal(Number(history.at(-1).progress_percent), 90);
+    assert.equal(Number(history.at(-1).progress_percent), 95);
   } finally { await db.close(); }
 });

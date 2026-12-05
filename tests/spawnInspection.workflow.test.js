@@ -141,6 +141,7 @@ async function setupWorkflowDatabase() {
       progress_percent NUMERIC NOT NULL,
       start_date DATE,
       expected_harvest_date DATE,
+      condition TEXT,
       description TEXT,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
@@ -245,8 +246,6 @@ test('farm workflow qualifies spawn without assigning trays or activating cultiv
       abnormalQuantity: 0,
       condition: 'NORMAL',
     });
-    await assert.rejects(() => model.changeStage(1, 'READY_FOR_CULTIVATION'), { statusCode: 409 });
-    await model.changeStage(1, 'THERMAL_SHOCK');
     await model.changeStage(1, 'READY_FOR_CULTIVATION');
     const session = await db.query('SELECT status FROM cultivation_sessions WHERE session_id = 1');
     const statusNotifications = await db.query(
@@ -257,21 +256,20 @@ test('farm workflow qualifies spawn without assigning trays or activating cultiv
     const trays = await db.query("SELECT status FROM cultivation_trays ORDER BY tray_id");
     const assignments = await db.query('SELECT COUNT(*)::int AS count FROM cultivation_session_trays');
     const progress = await db.query(
-      'SELECT current_stage FROM cultivation_progress ORDER BY progress_id',
+      'SELECT current_stage, progress_percent FROM cultivation_progress ORDER BY progress_id',
     );
     assert.equal(session.rows[0].status, 'READY_FOR_CULTIVATION');
     assert.deepEqual(statusNotifications.rows.map((row) => row.title), [
       'Phôi nấm đang được ủ',
-      'Phôi nấm đang sốc nhiệt',
       'Phôi nấm đã sẵn sàng',
     ]);
     assert.deepEqual(trays.rows.map((row) => row.status), ['AVAILABLE', 'AVAILABLE']);
     assert.equal(assignments.rows[0].count, 0);
     assert.deepEqual(progress.rows.map((row) => row.current_stage), [
       'SPAWN_RESTING',
-      'THERMAL_SHOCK',
       'READY_FOR_CULTIVATION',
     ]);
+    assert.deepEqual(progress.rows.map((row) => Number(row.progress_percent)), [10, 45]);
 
     const customerSessions = await model.findCustomerSessions(1, 2);
     const customerProgress = await model.findCustomerProgress(1, 2);
@@ -281,13 +279,13 @@ test('farm workflow qualifies spawn without assigning trays or activating cultiv
     assert.equal(customerSessions[0].current_stage, 'READY_FOR_CULTIVATION');
     assert.deepEqual(customerSessions[0].assigned_trays, []);
     assert.equal(customerSessions[0].spawn_quantity, 6);
-    assert.equal(customerProgress.length, 3);
+    assert.equal(customerProgress.length, 2);
     assert.equal(customerInspections.length, 2);
     assert.deepEqual(customerInspections[1].images.map((image) => image.image_url), [
       'https://images.example.test/spawn.jpg',
     ]);
     assert.equal((await model.findCustomerSessions(1, 99, true)).length, 1);
-    assert.equal((await model.findCustomerProgress(1, 99, true)).length, 3);
+    assert.equal((await model.findCustomerProgress(1, 99, true)).length, 2);
     assert.equal((await model.findCustomerInspections(1, 99, undefined, true)).length, 2);
     assert.equal((await model.findCustomerInspections(1, 99, 1, true)).length, 1);
     await assert.rejects(
@@ -304,7 +302,7 @@ test('farm workflow qualifies spawn without assigning trays or activating cultiv
     );
     await assert.rejects(
       () => model.changeStage(1, 'CULTIVATING'),
-      { statusCode: 409 },
+      { statusCode: 400 },
     );
   } finally {
     await db.close();
@@ -391,6 +389,18 @@ test('new two-spawn trays require inspection of exactly the allocated spawn', as
     });
     await model.changeStage(1, 'THERMAL_SHOCK');
     assert.equal((await model.changeStage(1, 'READY_FOR_CULTIVATION')).status, 'READY_FOR_CULTIVATION');
+  } finally {
+    await db.close();
+  }
+});
+
+test('spawn stages can be selected in any order while the session remains in the spawn workflow', async () => {
+  const db = await setupWorkflowDatabase();
+  try {
+    const model = loadModel(db);
+    assert.equal((await model.changeStage(1, 'READY_FOR_CULTIVATION')).status, 'READY_FOR_CULTIVATION');
+    assert.equal((await model.changeStage(1, 'SPAWN_RESTING')).status, 'SPAWN_RESTING');
+    assert.equal((await model.changeStage(1, 'MYCELIAL_DEVELOPMENT')).status, 'MYCELIAL_DEVELOPMENT');
   } finally {
     await db.close();
   }

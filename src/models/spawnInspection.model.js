@@ -1,5 +1,6 @@
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
+const { getProgressPercentForStage } = require('../utils/cultivation-progress-percent');
 
 const sessionSelect = `
   SELECT s.session_id, s.status, s.harvest_status, s.start_at, s.harvest_date, s.duration_days,
@@ -394,32 +395,37 @@ async function changeStage(sessionId, nextStage) {
     await client.query('BEGIN');
     const session = await lockSession(client, sessionId);
     if (!session) throw new AppError('Cultivation session not found', 404);
+    const spawnStages = [
+      'SPAWN_RESTING',
+      'MYCELIAL_DEVELOPMENT',
+      'THERMAL_SHOCK',
+      'READY_FOR_CULTIVATION',
+    ];
+    if (!spawnStages.includes(nextStage)) {
+      throw new AppError('Invalid spawn stage', 400);
+    }
+    if (![
+      'PENDING',
+      'SPAWN_RESTING',
+      'MYCELIAL_DEVELOPMENT',
+      'THERMAL_SHOCK',
+      'READY_FOR_CULTIVATION',
+    ].includes(session.status)) {
+      throw new AppError('Only sessions in the spawn workflow can change stage', 409);
+    }
     if (session.payment_status !== 'PAID') {
       throw new AppError('Only paid sessions can change stage', 409);
     }
 
-    // Resting and incubation are one phase; retain both existing DB values for compatibility.
-    const transitions = {
-      PENDING: ['SPAWN_RESTING', 'MYCELIAL_DEVELOPMENT'],
-      SPAWN_RESTING: ['THERMAL_SHOCK'],
-      MYCELIAL_DEVELOPMENT: ['THERMAL_SHOCK'],
-      THERMAL_SHOCK: ['READY_FOR_CULTIVATION'],
-    };
-    if (!transitions[session.status]?.includes(nextStage)) {
-      throw new AppError(`Cannot change session from ${session.status} to ${nextStage}`, 409);
-    }
-
-    if (session.status === 'PENDING') {
-      const stockOut = await client.query(
-        `SELECT transaction_id
-         FROM inventory_transactions
-         WHERE session_id = $1 AND transaction_type = 'OUT'
-         LIMIT 1`,
-        [sessionId],
-      );
-      if (!stockOut.rows[0]) {
-        throw new AppError('Spawn inventory has not been issued for this session', 409);
-      }
+    const stockOut = await client.query(
+      `SELECT transaction_id
+       FROM inventory_transactions
+       WHERE session_id = $1 AND transaction_type = 'OUT'
+       LIMIT 1`,
+      [sessionId],
+    );
+    if (!stockOut.rows[0]) {
+      throw new AppError('Spawn inventory has not been issued for this session', 409);
     }
 
     if (nextStage === 'THERMAL_SHOCK') {
@@ -452,8 +458,14 @@ async function changeStage(sessionId, nextStage) {
          session_id, current_stage, progress_percent, start_date,
          expected_harvest_date, description
        )
-       VALUES ($1, $2, 0, CURRENT_DATE, $3, $4)`,
-      [sessionId, nextStage, updated.rows[0].harvest_date, `Spawn stage changed to ${nextStage}`],
+       VALUES ($1, $2, $5, CURRENT_DATE, $3, $4)`,
+      [
+        sessionId,
+        nextStage,
+        updated.rows[0].harvest_date,
+        `Spawn stage changed to ${nextStage}`,
+        getProgressPercentForStage(nextStage),
+      ],
     );
     const stageMessages = {
        SPAWN_RESTING: {
@@ -504,7 +516,7 @@ async function findAllCustomerSessions(userId, pagination, status) {
     [userId],
   );
   const result = await pool.query(
-    `SELECT s.session_id, o.order_id, s.status, s.harvest_status, s.start_at, s.end_at,
+  `SELECT s.session_id, o.order_id, s.status, s.harvest_status, s.start_at, s.end_at,
             mt.name AS mushroom_name, oi.quantity AS tray_quantity,
             COALESCE((
               SELECT json_agg(json_build_object(
@@ -555,7 +567,8 @@ async function findCustomerSessions(orderId, userId, isAdmin = false) {
   const ownerFilter = isAdmin ? '' : 'AND o.user_id = $2';
   const values = isAdmin ? [orderId] : [orderId, userId];
   const result = await pool.query(
-    `SELECT s.session_id, s.mushroom_type_id, s.status, s.harvest_status, s.harvest_ready_at, s.start_at, s.end_at, s.harvest_date,
+    `SELECT s.session_id, s.mushroom_type_id, s.status, s.harvest_status,
+            s.harvest_ready_at, s.start_at, s.end_at, s.harvest_date,
             s.harvest_date AS expected_harvest_date, s.duration_days,
             oi.order_item_id, oi.quantity AS tray_quantity, COALESCE((SELECT it.quantity::int FROM inventory_transactions it
              WHERE it.session_id = s.session_id AND it.transaction_type = 'OUT'

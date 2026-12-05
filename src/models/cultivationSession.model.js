@@ -1,5 +1,6 @@
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
+const { getProgressPercentForStage } = require('../utils/cultivation-progress-percent');
 const { enqueueHarvestReady } = require('./emailOutbox.model');
 
 const sessionFrom = `
@@ -328,7 +329,8 @@ async function lockFloor(client, floorId) {
 
 async function lockLatestProgress(client, sessionId) {
   const result = await client.query(
-    `SELECT progress_id, current_stage, progress_percent, condition
+    `SELECT progress_id, current_stage, progress_percent, start_date,
+            expected_harvest_date, condition, description
      FROM cultivation_progress
      WHERE session_id = $1
      ORDER BY progress_id DESC
@@ -463,8 +465,8 @@ async function assignTraysForAdmin(sessionId, data) {
     await client.query(
       `INSERT INTO cultivation_progress (
          session_id, current_stage, progress_percent, start_date, expected_harvest_date, description
-       ) VALUES ($1, 'FRUITING_INITIATION', 0, CURRENT_DATE, $2::date, 'Cultivation started after tray assignment')`,
-      [sessionId, started.rows[0].harvest_date],
+       ) VALUES ($1, 'FRUITING_INITIATION', $3, CURRENT_DATE, $2::date, 'Cultivation started after tray assignment')`,
+      [sessionId, started.rows[0].harvest_date, getProgressPercentForStage('FRUITING_INITIATION')],
     );
     await client.query(
       `INSERT INTO notifications (
@@ -602,9 +604,10 @@ async function updateGrowthForAdmin(sessionId, data) {
       throw new AppError('Only cultivating sessions can update growth', 409, 'INVALID_SESSION_STATUS');
     }
     const latest = await lockLatestProgress(client, sessionId);
-    if (latest && data.progressPercent < Number(latest.progress_percent)) {
-      throw new AppError('progressPercent cannot be lower than the latest progress', 409);
-    }
+    const progressPercent = Math.max(
+      latest ? Number(latest.progress_percent) : 0,
+      getProgressPercentForStage(data.currentStage),
+    );
     if (latest?.current_stage === 'MATURATION' && data.currentStage !== 'MATURATION') {
       throw new AppError('Mature growth cannot move back to growing', 409);
     }
@@ -630,7 +633,7 @@ async function updateGrowthForAdmin(sessionId, data) {
          expected_harvest_date, condition, description
        ) VALUES ($1, $2, $3, $4::timestamptz::date, $5::date, $6, $7)
        RETURNING *`,
-      [sessionId, data.currentStage, data.progressPercent, session.start_at,
+      [sessionId, data.currentStage, progressPercent, session.start_at,
         session.harvest_date, data.condition, data.notes ?? null],
     );
     if (latest?.current_stage !== data.currentStage) {
@@ -754,15 +757,24 @@ async function updateHarvestReadinessForAdmin(sessionId, data) {
            WHEN harvest_status = 'HARVEST_READY' THEN harvest_ready_by
            ELSE $3::integer
          END
-       WHERE session_id = $1 RETURNING session_id, status, harvest_status, start_at, harvest_date, harvest_ready_at, harvest_ready_by`,
-      [sessionId, data.harvestReady ? 'HARVEST_READY' : 'NOT_READY', data.confirmedBy ?? null],
+       WHERE session_id = $1 RETURNING session_id, status, harvest_status, start_at, harvest_date,
+         harvest_ready_at, harvest_ready_by`,
+      [
+        sessionId,
+        data.harvestReady ? 'HARVEST_READY' : 'NOT_READY',
+        data.confirmedBy ?? null,
+      ],
+    );
+    const readinessProgressPercent = Math.max(
+      Number(latest.progress_percent),
+      getProgressPercentForStage(data.harvestReady ? 'HARVEST_READY' : latest.current_stage),
     );
     await client.query(
       `INSERT INTO cultivation_progress (
          session_id, current_stage, progress_percent, start_date,
          expected_harvest_date, condition, description
        ) VALUES ($1, $2, $3, $4::timestamptz::date, $5::date, $6, $7)`,
-      [sessionId, latest.current_stage, latest.progress_percent, session.start_at,
+      [sessionId, latest.current_stage, readinessProgressPercent, session.start_at,
         session.harvest_date, latest.condition,
         data.notes ?? (data.harvestReady ? 'Harvest readiness confirmed' : 'Not ready for harvest')],
     );
@@ -1018,7 +1030,7 @@ async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspected
          session_id, current_stage, progress_percent, start_date, expected_harvest_date,
          condition, description, updated_at
        )
-       SELECT s.session_id, $2, COALESCE(p.progress_percent, 0),
+       SELECT s.session_id, $2, GREATEST(COALESCE(p.progress_percent, 0), $3),
               CASE WHEN p.progress_id IS NULL THEN s.start_at::date ELSE p.start_date END,
               CASE WHEN p.progress_id IS NULL THEN s.harvest_date ELSE p.expected_harvest_date END,
               p.condition, p.description, statement_timestamp()
@@ -1031,7 +1043,7 @@ async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspected
          LIMIT 1
        ) p ON TRUE
        WHERE s.session_id = $1`,
-      [sessionId, growthStatus],
+      [sessionId, growthStatus, getProgressPercentForStage(growthStatus)],
     );
   }
 
@@ -1047,20 +1059,58 @@ async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspected
     if (eligible.rows[0]?.quantity === trays.length && !await hasBlockingHarvestIssues(client, sessionId)) {
       const ready = await client.query(
         `UPDATE cultivation_sessions
-         SET harvest_status = 'HARVEST_READY', harvest_ready_at = statement_timestamp(), harvest_ready_by = $2
+         SET harvest_status = 'HARVEST_READY',
+             harvest_ready_at = statement_timestamp(), harvest_ready_by = $2
          WHERE session_id = $1 AND harvest_status <> 'HARVEST_READY' RETURNING harvest_status`,
         [sessionId, inspectedBy],
       );
       harvestStatus = ready.rows[0]?.harvest_status;
-      if (harvestStatus) await notifyHarvestReady(client, sessionId, readinessNotificationAuthor);
+      if (harvestStatus) {
+        const latestProgress = await lockLatestProgress(client, sessionId);
+        await client.query(
+          `INSERT INTO cultivation_progress (
+             session_id, current_stage, progress_percent, start_date,
+             expected_harvest_date, condition, description
+           ) VALUES ($1, $2, $3, $4::timestamptz::date, $5::date, $6, $7)`,
+          [
+            sessionId,
+            latestProgress.current_stage,
+            Math.max(Number(latestProgress.progress_percent), getProgressPercentForStage('HARVEST_READY')),
+            latestProgress.start_date,
+            latestProgress.expected_harvest_date,
+            latestProgress.condition,
+            'Harvest readiness confirmed automatically',
+          ],
+        );
+        await notifyHarvestReady(client, sessionId, readinessNotificationAuthor);
+      }
     }
   } else if (growthStatus !== 'MATURATION') {
     const reset = await client.query(
-      `UPDATE cultivation_sessions SET harvest_status = 'NOT_READY', harvest_ready_at = NULL, harvest_ready_by = NULL
+      `UPDATE cultivation_sessions
+       SET harvest_status = 'NOT_READY', harvest_ready_at = NULL, harvest_ready_by = NULL
        WHERE session_id = $1 AND harvest_status = 'HARVEST_READY' RETURNING harvest_status`,
       [sessionId],
     );
     harvestStatus = reset.rows[0]?.harvest_status;
+    if (harvestStatus) {
+      const latestProgress = await lockLatestProgress(client, sessionId);
+      await client.query(
+        `INSERT INTO cultivation_progress (
+           session_id, current_stage, progress_percent, start_date,
+           expected_harvest_date, condition, description
+         ) VALUES ($1, $2, $3, $4::timestamptz::date, $5::date, $6, $7)`,
+        [
+          sessionId,
+          latestProgress.current_stage,
+          Number(latestProgress.progress_percent),
+          latestProgress.start_date,
+          latestProgress.expected_harvest_date,
+          latestProgress.condition,
+          'Harvest readiness reset after tray growth update',
+        ],
+      );
+    }
   }
 
   return { trays, synchronization, previousStage, stageChanged, growthStatus, harvestStatus };
@@ -1199,12 +1249,31 @@ async function completeForAdmin(sessionId, note) {
       throw new AppError('At least one harvest is required before completing a session', 409);
     }
 
+    const latestProgress = await lockLatestProgress(client, sessionId);
     const updatedSessionResult = await client.query(
       `UPDATE cultivation_sessions
        SET status = 'COMPLETED', end_at = CURRENT_TIMESTAMP
        WHERE session_id = $1
        RETURNING session_id, status, end_at`,
       [sessionId],
+    );
+    await client.query(
+      `INSERT INTO cultivation_progress (
+         session_id, current_stage, progress_percent, start_date,
+         expected_harvest_date, condition, description
+       ) VALUES ($1, $2, $3, $4::timestamptz::date, $5::date, $6, $7)`,
+      [
+        sessionId,
+        latestProgress?.current_stage ?? 'COMPLETED',
+        Math.max(
+          Number(latestProgress?.progress_percent ?? 0),
+          getProgressPercentForStage('COMPLETED'),
+        ),
+        latestProgress?.start_date ?? session.start_at,
+        latestProgress?.expected_harvest_date ?? session.harvest_date,
+        latestProgress?.condition ?? null,
+        'Cultivation session completed',
+      ],
     );
     const releasedTraysResult = await client.query(
       `UPDATE cultivation_trays t
@@ -1291,6 +1360,22 @@ async function cancelForAdmin(sessionId, reason) {
        WHERE session_id = $1
        RETURNING session_id, status, end_at`,
       [sessionId],
+    );
+    const latestProgress = await lockLatestProgress(client, sessionId);
+    await client.query(
+      `INSERT INTO cultivation_progress (
+         session_id, current_stage, progress_percent, start_date,
+         expected_harvest_date, condition, description
+       ) VALUES ($1, $2, $3, $4::timestamptz::date, $5::date, $6, $7)`,
+      [
+        sessionId,
+        latestProgress?.current_stage ?? 'CANCELLED',
+        Number(latestProgress?.progress_percent ?? getProgressPercentForStage(session.status)),
+        latestProgress?.start_date ?? session.start_at,
+        latestProgress?.expected_harvest_date ?? session.harvest_date,
+        latestProgress?.condition ?? null,
+        `Cultivation session cancelled: ${reason}`,
+      ],
     );
     const releasedTraysResult = await client.query(
       `UPDATE cultivation_trays t

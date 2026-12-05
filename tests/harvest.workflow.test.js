@@ -56,7 +56,15 @@ async function setupDatabase({ migrate = true, decouple = true } = {}) {
     );
     CREATE TABLE cultivation_issues (issue_id SERIAL PRIMARY KEY, session_tray_id INTEGER, issue_type TEXT, severity TEXT, status TEXT);
     CREATE TABLE cultivation_progress (
-      progress_id SERIAL PRIMARY KEY, session_id INTEGER, current_stage TEXT, updated_at TIMESTAMPTZ
+      progress_id SERIAL PRIMARY KEY,
+      session_id INTEGER,
+      current_stage TEXT,
+      progress_percent NUMERIC NOT NULL DEFAULT 0,
+      start_date DATE,
+      expected_harvest_date DATE,
+      condition TEXT,
+      description TEXT,
+      updated_at TIMESTAMPTZ
     );
     CREATE TABLE harvest_requests (
       harvest_request_id SERIAL PRIMARY KEY,
@@ -253,6 +261,15 @@ test('pickup completes cultivation and converts to delivery exactly once', async
     assert.equal(detail.harvest_request_status, 'COMPLETED');
     assert.ok(detail.completed_at);
     assert.equal(detail.confirmed_at, null);
+    const completedProgress = (await db.query(`
+        SELECT current_stage, progress_percent
+        FROM cultivation_progress
+        WHERE session_id = 1
+        ORDER BY progress_id DESC
+        LIMIT 1
+      `)).rows[0];
+    assert.equal(completedProgress.current_stage, 'COMPLETED');
+    assert.equal(Number(completedProgress.progress_percent), 100);
     assert.equal((await harvest.findAllForAdmin({ status: 'COMPLETED', orderId: 1 })).total, 1);
     assert.equal((await harvest.findOrderHistory(1)).harvests[0].harvest.harvest_method, 'PICKUP');
     assert.deepEqual((await db.query(`

@@ -175,7 +175,7 @@ test('emits after adding an image to a spawn inspection', async () => {
   assert.deepEqual(events, [[7, 'SPAWN_INSPECTION_IMAGE_ADDED', { inspectionId: 12 }]]);
 });
 
-test('only allows the next spawn stage in the workflow', async () => {
+test('rejects stage values outside the spawn workflow', async () => {
   const { service } = loadService();
   await assert.rejects(
     () => service.changeFarmStage(7, { stage: 'ACTIVE' }),

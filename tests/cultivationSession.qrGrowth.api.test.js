@@ -205,7 +205,11 @@ test('cultivation tray growth APIs work against the repository schema', async (t
       SELECT current_stage, progress_percent, start_date::text, expected_harvest_date::text, condition, description
       FROM cultivation_progress ORDER BY progress_id
     `);
-    assert.deepEqual(rows, [rows[0], { ...rows[0], current_stage: 'PINNING' }]);
+    assert.deepEqual(rows.map((row) => row.current_stage), ['FRUITING_INITIATION', 'PINNING']);
+    assert.equal(Number(rows[1].progress_percent), 65);
+    for (const field of ['start_date', 'expected_harvest_date', 'condition', 'description']) {
+      assert.equal(rows[1][field], rows[0][field]);
+    }
   });
 
   await t.test('overlapping requests see committed progress and append one stage change', async () => {
@@ -319,6 +323,15 @@ test('cultivation tray growth APIs work against the repository schema', async (t
     assert.equal(session.rows[0].harvest_status, 'HARVEST_READY');
     assert.equal(session.rows[0].harvest_ready_by, 2);
     assert.ok(session.rows[0].harvest_ready_at);
+    const latestProgress = await db.query(`
+      SELECT current_stage, progress_percent
+      FROM cultivation_progress
+      WHERE session_id = 1
+      ORDER BY progress_id DESC
+      LIMIT 1
+    `);
+    assert.equal(latestProgress.rows[0].current_stage, 'MATURATION');
+    assert.equal(Number(latestProgress.rows[0].progress_percent), 95);
     const notification = await db.query(
       `SELECT created_by FROM notifications
        WHERE reference_type = 'CULTIVATION_SESSION' AND reference_id = 1

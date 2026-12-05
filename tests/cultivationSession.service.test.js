@@ -306,7 +306,6 @@ test('emits a safe session event after a persisted growth update', async () => {
   const { service, events } = loadService();
   await service.updateGrowthForAdmin('7', {
     growthStatus: 'PINNING',
-    progressPercent: 40,
     condition: 'NORMAL',
     notes: 'Private inspection notes',
   });
@@ -315,7 +314,7 @@ test('emits a safe session event after a persisted growth update', async () => {
     status: 'CULTIVATING',
     harvestStatus: 'NOT_READY',
     growthStage: 'PINNING',
-    progressPercent: 40,
+    progressPercent: 65,
     harvestReady: false,
     expectedHarvestDate: '2026-11-30',
   }]]);
@@ -441,21 +440,19 @@ test('uploads cultivation inspection images through the existing image relation'
 test('growth validates observations and maps public statuses to existing stages', async () => {
   const { service, calls } = loadService();
   for (const [growthStatus, progressPercent, currentStage] of [
-    ['FRUITING_INITIATION',10,'FRUITING_INITIATION'], ['PINNING',30,'PINNING'],
-    ['YOUNG_FRUITING',60,'YOUNG_FRUITING'], ['MATURATION',90,'MATURATION'],
+    ['FRUITING_INITIATION',55,'FRUITING_INITIATION'], ['PINNING',65,'PINNING'],
+    ['YOUNG_FRUITING',75,'YOUNG_FRUITING'], ['MATURATION',90,'MATURATION'],
   ]) {
     await service.updateGrowthForAdmin('7', { growthStatus, progressPercent, condition: 'NORMAL', notes: 'Observed' });
     assert.deepEqual(calls.at(-1), [7, { currentStage, progressPercent, expectedHarvestDate: undefined, condition: 'NORMAL', notes: 'Observed' }]);
   }
   const valid = { growthStatus: 'PINNING', progressPercent: 65, condition: 'NORMAL' };
-  for (const progressPercent of [undefined,null,'',true,-1,101,'bad',Infinity]) {
-    await assert.rejects(() => service.updateGrowthForAdmin('7', { ...valid, progressPercent }), { statusCode: 400 });
-  }
+  await service.updateGrowthForAdmin('7', { ...valid, progressPercent: 'ignored' });
   for (const payload of [{ growthStatus: 'GROWING' }, { growthStatus: 'DEVELOPING' }, { growthStatus: 'NEAR_MATURE' }, { growthStatus: 'MATURE' }, { expectedHarvestDate: '2026-02-30' }, { expectedHarvestDate: 'bad' }, { growthStatus: 'INVALID' }, { growthStatus: null }, { condition: '' }, { condition: 3 }, { condition: 'x'.repeat(501) }, { notes: 'x'.repeat(1001) }]) {
     await assert.rejects(() => service.updateGrowthForAdmin('7', { ...valid, ...payload }), { statusCode: 400 });
   }
   await assert.rejects(() => service.assignTraysForAdmin('7', { trayIds: [10,11] }), { statusCode: 400 });
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
 });
 
 test('readiness requires an actual boolean and validates notes', async () => {

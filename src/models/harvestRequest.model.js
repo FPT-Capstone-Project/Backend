@@ -1,6 +1,7 @@
 const pool = require('../config/db');
 const { changeHarvestShipment, validateHarvestRecipient } = require('./shipment.model');
 const AppError = require('../utils/app-error');
+const { getProgressPercentForStage } = require('../utils/cultivation-progress-percent');
 
 function isStaff(actor) {
   return [1, 2].includes(Number(actor?.role_id));
@@ -365,6 +366,16 @@ async function cancel(harvestRequestId, actor) {
 }
 
 async function completeHarvestRequest(client, request) {
+  const latestProgressResult = await client.query(
+    `SELECT current_stage, progress_percent, start_date, expected_harvest_date, condition
+     FROM cultivation_progress
+     WHERE session_id = $1
+     ORDER BY progress_id DESC
+     LIMIT 1
+     FOR UPDATE`,
+    [request.session_id],
+  );
+  const latestProgress = latestProgressResult.rows[0];
   await client.query(
     `UPDATE harvest_requests SET status = 'COMPLETED', completed_at = CURRENT_TIMESTAMP
      WHERE harvest_request_id = $1`,
@@ -373,6 +384,24 @@ async function completeHarvestRequest(client, request) {
   await client.query(
     `UPDATE cultivation_sessions SET status = 'COMPLETED', harvest_status = 'NOT_READY',
        end_at = CURRENT_TIMESTAMP WHERE session_id = $1`, [request.session_id],
+  );
+  await client.query(
+    `INSERT INTO cultivation_progress (
+       session_id, current_stage, progress_percent, start_date,
+       expected_harvest_date, condition, description
+     ) VALUES ($1, $2, $3, $4::timestamptz::date, $5::date, $6, $7)`,
+    [
+      request.session_id,
+      latestProgress?.current_stage ?? 'COMPLETED',
+      Math.max(
+        Number(latestProgress?.progress_percent ?? 0),
+        getProgressPercentForStage('COMPLETED'),
+      ),
+      latestProgress?.start_date ?? null,
+      latestProgress?.expected_harvest_date ?? null,
+      latestProgress?.condition ?? null,
+      'Cultivation session completed after harvest',
+    ],
   );
   const remainingSessions = await client.query(
     `SELECT COUNT(*)::int AS total

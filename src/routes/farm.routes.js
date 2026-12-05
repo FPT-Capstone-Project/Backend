@@ -209,8 +209,8 @@ router.post(
  * /api/farm/sessions/{id}/stage:
  *   patch:
  *     tags: [Farm Spawn Workflow]
- *     summary: Start the combined resting/incubation phase or mark spawn ready for cultivation
- *     description: Resting and mycelial development happen together. From PENDING choose SPAWN_RESTING or MYCELIAL_DEVELOPMENT (existing equivalent phase values). Either moves to THERMAL_SHOCK before READY_FOR_CULTIVATION after the latest spawn inspection is NORMAL and covers all spawn units. Payment and stock issuance are required. No sequential resting-to-incubation transition is needed.
+ *     summary: Set the cultivation session's spawn stage
+ *     description: Any listed spawn stage can be selected from any session still in the spawn workflow; stages do not have to be changed in sequence. Payment and spawn stock issuance are required. Selecting THERMAL_SHOCK additionally requires the latest spawn inspection to be NORMAL and cover all spawn units.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -242,7 +242,7 @@ router.post(
  *       404:
  *         description: Session not found
  *       409:
- *         description: Stage transition requirements are not met
+ *         description: Session is not in the spawn workflow, payment or stock requirements are not met, or THERMAL_SHOCK inspection requirements are not met
  */
 router.patch('/sessions/:id/stage', farmOperator, spawnInspectionController.farmChangeStage);
 
