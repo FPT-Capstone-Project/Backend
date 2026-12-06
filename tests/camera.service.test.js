@@ -24,7 +24,6 @@ function loadSnapshotService() {
     require.resolve('../src/models/camera.model'),
     require.resolve('../src/services/imou.service'),
     require.resolve('../src/services/cloudinary.service'),
-    require.resolve('../src/services/streamCapture.service'),
     require.resolve('../src/services/camera.service'),
   ];
   const originalModules = new Map(
@@ -48,17 +47,6 @@ function loadSnapshotService() {
         calls.push(['captureSnapshot', ...args]);
         return { url: 'https://snapshot.example/image.jpg' };
       },
-      getLiveStreamForCapture: async (...args) => {
-        calls.push(['getLiveStreamForCapture', ...args]);
-        return {
-          url: 'https://stream.example/main.m3u8',
-          liveToken: 'capture-live-token',
-          bindingCreated: true,
-        };
-      },
-      stopLiveSession: async (...args) => {
-        calls.push(['stopLiveSession', ...args]);
-      },
     },
   };
   require.cache[modulePaths[2]] = {
@@ -67,28 +55,15 @@ function loadSnapshotService() {
         calls.push(['uploadRemoteImage', ...args]);
         return 'https://res.cloudinary.com/test/image/upload/snapshot.jpg';
       },
-      uploadImage: async (...args) => {
-        calls.push(['uploadImage', ...args]);
-        return 'https://res.cloudinary.com/test/image/upload/hd-snapshot.jpg';
-      },
     },
   };
-  require.cache[modulePaths[3]] = {
-    exports: {
-      captureJpegFrame: async (...args) => {
-        calls.push(['captureJpegFrame', ...args]);
-        return Buffer.from('jpeg-frame');
-      },
-    },
-  };
-  delete require.cache[modulePaths[4]];
+  delete require.cache[modulePaths[3]];
 
   return {
     calls,
     service: require('../src/services/camera.service'),
     imouService: require.cache[modulePaths[1]].exports,
     cloudinaryService: require.cache[modulePaths[2]].exports,
-    streamCaptureService: require.cache[modulePaths[3]].exports,
     restore: () => {
       modulePaths.forEach((modulePath) => {
         delete require.cache[modulePath];
@@ -142,27 +117,6 @@ test('captures an active camera snapshot and uploads it to Cloudinary', async ()
       'https://res.cloudinary.com/test/image/upload/snapshot.jpg',
     );
     assert.equal(typeof snapshot.capturedAt, 'string');
-  } finally {
-    restore();
-  }
-});
-
-test('captures an HD frame from the main live stream and stops its binding', async () => {
-  const { service, calls, restore } = loadSnapshotService();
-  try {
-    const snapshot = await service.captureHighQualitySnapshot(5, '2');
-    assert.deepEqual(calls, [
-      ['getLiveStreamForCapture', 'device-123', '2', 0],
-      ['captureJpegFrame', 'https://stream.example/main.m3u8'],
-      ['uploadImage', { buffer: Buffer.from('jpeg-frame') }, 'camera-snapshots'],
-      ['stopLiveSession', 'capture-live-token'],
-    ]);
-    assert.equal(snapshot.cameraId, 5);
-    assert.equal(snapshot.streamId, 0);
-    assert.equal(
-      snapshot.snapshotUrl,
-      'https://res.cloudinary.com/test/image/upload/hd-snapshot.jpg',
-    );
   } finally {
     restore();
   }

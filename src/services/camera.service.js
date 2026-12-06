@@ -1,11 +1,9 @@
 const cameraModel = require('../models/camera.model');
 const imouService = require('./imou.service');
 const cloudinaryService = require('./cloudinary.service');
-const streamCaptureService = require('./streamCapture.service');
 const AppError = require('../utils/app-error');
 
 const VALID_STATUSES = ['ACTIVE', 'INACTIVE', 'OFFLINE'];
-const HD_STREAM_ID = 0;
 const SNAPSHOT_INITIAL_DELAY_MS = 1000;
 const SNAPSHOT_RETRY_DELAY_MS = 2000;
 const SNAPSHOT_DOWNLOAD_MAX_ATTEMPTS = 2;
@@ -233,58 +231,6 @@ async function captureSnapshot(cameraId, channelId = '0') {
   throw new AppError('Snapshot download attempts exhausted', 502);
 }
 
-async function captureHighQualitySnapshot(cameraId, channelId = '0') {
-  const camera = await cameraModel.findById(parseId(cameraId, 'cameraId'));
-  if (!camera) throw new AppError('Camera not found', 404);
-  if (camera.status !== 'ACTIVE') throw new AppError('Camera is not active', 409);
-  if (!camera.camera_code) throw new AppError('Camera has no Imou device ID configured', 409);
-
-  const liveStream = await imouService.getLiveStreamForCapture(
-    camera.camera_code,
-    channelId,
-    HD_STREAM_ID,
-  );
-  let snapshotUrl;
-  let captureError;
-  try {
-    const frame = await streamCaptureService.captureJpegFrame(liveStream.url);
-    snapshotUrl = await cloudinaryService.uploadImage(
-      { buffer: frame },
-      'camera-snapshots',
-    );
-  } catch (error) {
-    captureError = error;
-  }
-
-  if (liveStream.bindingCreated) {
-    if (!liveStream.liveToken) {
-      console.error('[IMOU LIVE STREAM CLEANUP FAILED]', {
-        cameraId: camera.camera_id,
-        message: 'Imou did not return a live token for the new stream binding',
-      });
-    } else {
-      try {
-        await imouService.stopLiveSession(liveStream.liveToken);
-      } catch (error) {
-        console.error('[IMOU LIVE STREAM CLEANUP FAILED]', {
-          cameraId: camera.camera_id,
-          message: error?.message || String(error),
-        });
-      }
-    }
-  }
-
-  if (captureError) throw captureError;
-  return {
-    cameraId: camera.camera_id,
-    cameraName: camera.camera_name,
-    channelId,
-    streamId: HD_STREAM_ID,
-    snapshotUrl,
-    capturedAt: new Date().toISOString(),
-  };
-}
-
 async function getLiveStreams({ start = 1, limit = 20 } = {}) {
   const [result, cameras] = await Promise.all([
     imouService.listLiveStreams(start, limit),
@@ -339,7 +285,6 @@ module.exports = {
   getLiveStream,
   getImouPlayerToken,
   captureSnapshot,
-  captureHighQualitySnapshot,
   getLiveStreams,
   stopLiveStream,
   stopLiveSession,

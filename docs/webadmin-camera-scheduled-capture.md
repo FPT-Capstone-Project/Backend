@@ -17,7 +17,7 @@ Tài liệu mô tả các API dùng để cấu hình lịch tự động chụp
 
 ### Cách lịch tự động hoạt động
 
-Sau khi lưu lịch với `isEnabled: true`, worker của backend tự kiểm tra lịch mỗi phút. Khi đến một giờ đã cấu hình, backend lấy frame JPEG từ Imou HLS stream chính (`streamId: 0`) bằng FFmpeg, tải ảnh lên Cloudinary và tạo inspection nguồn `AUTO` cho các khay đủ điều kiện ở tầng camera. Frontend không cần tự chạy timer hay gọi API vào từng giờ chụp. Chụp thử qua `/automatic-captures/test` dùng cùng luồng này. Máy chủ cần cài được dependency `ffmpeg-static`.
+Sau khi lưu lịch với `isEnabled: true`, worker của backend tự kiểm tra lịch mỗi phút. Khi đến một giờ đã cấu hình, backend chụp camera, tải ảnh lên Cloudinary và tạo inspection nguồn `AUTO` cho các khay đủ điều kiện ở tầng camera. Frontend không cần tự chạy timer hay gọi API vào từng giờ chụp.
 
 Giờ trong `captureTimes` dùng timezone của cấu hình; mặc định là `Asia/Ho_Chi_Minh`. API cấu hình hiện không nhận trường timezone. Camera phải ở trạng thái `ACTIVE` để cấu hình hoặc chụp.
 
@@ -204,7 +204,7 @@ Nếu UI cần nút xem/chụp ảnh mà **không tạo inspection**, dùng:
 POST /api/cameras/{cameraId}/snapshot
 ```
 
-API này trả `201` với `{ data: { cameraId, cameraName, channelId, snapshotUrl, capturedAt } }`. Nó vẫn dùng API snapshot riêng của Imou, không tạo automatic capture log hay inspection. Muốn xem/chụp theo cùng luồng HD stream của lịch tự động, dùng `/api/automatic-captures/test`.
+API này trả `201` với `{ data: { cameraId, cameraName, channelId, snapshotUrl, capturedAt } }`. Nó không tạo automatic capture log hay inspection; muốn kiểm tra toàn bộ luồng nghiệp vụ dùng `/api/automatic-captures/test`.
 
 ## 5. Lịch sử chụp
 
