@@ -89,10 +89,10 @@ test('manual camera test capture logs the image and creates AUTO inspections per
     require.cache[emailPath] = { exports: { sendOtpEmail: async () => {} } };
     require.cache[cameraServicePath] = {
       exports: {
-        captureSnapshot: async (cameraId) => {
+        captureHighQualitySnapshot: async (cameraId) => {
           captureCalls.push(cameraId);
           if (cameraId === 4) {
-            const error = new Error('Imou snapshot failed');
+            const error = new Error('Imou HD stream failed');
             error.statusCode = 502;
             error.isOperational = true;
             throw error;
@@ -242,7 +242,7 @@ test('manual camera test capture logs the image and creates AUTO inspections per
       "SELECT status, error_message FROM automatic_capture_logs WHERE camera_id = 4",
     )).rows[0];
     assert.equal(failedLog.status, 'FAILED');
-    assert.match(failedLog.error_message, /Imou snapshot failed/);
+    assert.match(failedLog.error_message, /Imou HD stream failed/);
 
     await require(servicePath).captureScheduled(
       1,

@@ -116,6 +116,51 @@ test('does not fall back to another stream when the requested stream is unavaila
   }
 });
 
+test('exposes the selected live stream and binding token for frame capture cleanup', async () => {
+  const requests = [];
+  const responses = [
+    { accessToken: 'temporary-token', expireTime: 3600 },
+    { liveToken: 'capture-live-token' },
+    {
+      liveToken: 'capture-live-token',
+      streams: [
+        { streamId: 0, hls: 'https://video.example/main.m3u8' },
+        { streamId: 1, hls: 'https://video.example/sub.m3u8' },
+      ],
+    },
+  ];
+  const restore = configureImou(async (url, options) => {
+    const request = JSON.parse(options.body);
+    requests.push({ url, request });
+    return {
+      ok: true,
+      json: async () => ({ result: { code: '0', data: responses.shift() } }),
+    };
+  });
+
+  try {
+    delete require.cache[require.resolve('../src/services/imou.service')];
+    const service = require('../src/services/imou.service');
+    assert.deepEqual(
+      await service.getLiveStreamForCapture('device-123', '0', 0),
+      {
+        url: 'https://video.example/main.m3u8',
+        protocol: 'hls',
+        streamId: 0,
+        streams: [
+          { url: 'https://video.example/main.m3u8', protocol: 'hls', streamId: 0 },
+          { url: 'https://video.example/sub.m3u8', protocol: 'hls', streamId: 1 },
+        ],
+        liveToken: 'capture-live-token',
+        bindingCreated: true,
+      },
+    );
+    assert.equal(requests[1].request.params.streamId, 0);
+  } finally {
+    restore();
+  }
+});
+
 test('gets a live-preview KitToken for ImouPlayer without exposing app credentials', async () => {
   const requests = [];
   const responses = [

@@ -111,21 +111,48 @@ async function getAccessToken() {
   return cachedToken.value;
 }
 
-async function getLiveStream(deviceId, channelId = '0', streamId = 0) {
+async function cleanupNewLiveBinding(bindingCreated, liveToken, deviceId) {
+  if (!bindingCreated) return;
+  if (!liveToken) {
+    console.error('[IMOU LIVE STREAM CLEANUP FAILED]', {
+      deviceId,
+      message: 'Imou did not return a live token for the new stream binding',
+    });
+    return;
+  }
+  try {
+    await stopLiveSession(liveToken);
+  } catch (error) {
+    console.error('[IMOU LIVE STREAM CLEANUP FAILED]', {
+      deviceId,
+      message: error?.message || String(error),
+    });
+  }
+}
+
+async function getLiveStreamData(deviceId, channelId, streamId) {
   const params = (token) => ({ token, deviceId, channelId });
   async function requestStream(token) {
     let bound = {};
+    let bindingCreated = false;
     try {
       bound = await callApi(
         'bindDeviceLive',
         { ...params(token), streamId },
         token,
       );
+      bindingCreated = true;
     } catch (error) {
       if (error.imouCode !== 'LV1001') throw error;
     }
-    const liveInfo = await getLiveStreamInfoWithToken(deviceId, channelId, token);
-    return { bound, liveInfo };
+    let liveInfo;
+    try {
+      liveInfo = await getLiveStreamInfoWithToken(deviceId, channelId, token);
+    } catch (error) {
+      await cleanupNewLiveBinding(bindingCreated, bound.liveToken, deviceId);
+      throw error;
+    }
+    return { bound, liveInfo, bindingCreated };
   }
 
   let token = await getAccessToken();
@@ -139,7 +166,7 @@ async function getLiveStream(deviceId, channelId = '0', streamId = 0) {
     result = await requestStream(token);
   }
 
-  const { bound, liveInfo } = result;
+  const { bound, liveInfo, bindingCreated } = result;
   const streams = liveInfo.streams && liveInfo.streams.length
     ? liveInfo.streams
     : bound.streams || [];
@@ -159,9 +186,32 @@ async function getLiveStream(deviceId, channelId = '0', streamId = 0) {
     (stream) => String(stream.streamId) === String(streamId),
   );
   if (!selected) {
+    await cleanupNewLiveBinding(
+      bindingCreated,
+      bound.liveToken || liveInfo.liveToken,
+      deviceId,
+    );
     throw new AppError('Imou cloud did not return an HLS live-stream URL', 502);
   }
-  return { ...selected, streams: availableStreams };
+  return {
+    ...selected,
+    streams: availableStreams,
+    liveToken: bound.liveToken || liveInfo.liveToken || null,
+    bindingCreated,
+  };
+}
+
+async function getLiveStream(deviceId, channelId = '0', streamId = 0) {
+  const { liveToken, bindingCreated, ...stream } = await getLiveStreamData(
+    deviceId,
+    channelId,
+    streamId,
+  );
+  return stream;
+}
+
+async function getLiveStreamForCapture(deviceId, channelId = '0', streamId = 0) {
+  return getLiveStreamData(deviceId, channelId, streamId);
 }
 
 async function getKitToken(deviceId, channelId = '0') {
@@ -305,6 +355,7 @@ async function stopLiveSession(liveToken) {
 
 module.exports = {
   getLiveStream,
+  getLiveStreamForCapture,
   getKitToken,
   captureSnapshot,
   getLiveStreamInfo,
