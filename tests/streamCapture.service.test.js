@@ -35,6 +35,12 @@ test('captures one JPEG frame from an HTTPS stream using FFmpeg', async () => {
   assert.equal(command.executable, 'ffmpeg');
   assert.equal(command.args[command.args.indexOf('-i') + 1], 'https://stream.example/live.m3u8');
   assert.equal(command.args[command.args.indexOf('-frames:v') + 1], '1');
+  assert.equal(
+    command.args.filter((value, index) => (
+      value === '-threads' && command.args[index + 1] === '1'
+    )).length,
+    2,
+  );
   assert.deepEqual(command.options.stdio, ['ignore', 'pipe', 'pipe']);
 });
 
