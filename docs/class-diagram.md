@@ -697,7 +697,6 @@ classDiagram
         +int session_id
         +int order_item_id
         +int mushroom_type_id
-        +int protocol_id
         +int duration_days
         +datetime start_at
         +datetime end_at

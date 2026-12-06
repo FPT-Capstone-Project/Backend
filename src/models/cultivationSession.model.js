@@ -29,7 +29,7 @@ const sessionFields = `
              WHERE it.session_id = s.session_id AND it.transaction_type = 'OUT'
              ORDER BY it.transaction_id LIMIT 1), oi.quantity * 2) AS spawn_quantity,
 s.start_at, s.end_at, s.duration_days, s.harvest_date, s.status, s.harvest_status,
-  s.protocol_id, progress.current_stage, progress.progress_percent,
+  progress.current_stage, progress.progress_percent,
   progress.current_stage AS growth_status,
   s.harvest_ready_at, s.harvest_ready_by,
   progress.condition, progress.description AS notes,

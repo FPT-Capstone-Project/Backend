@@ -357,6 +357,8 @@ Email OTP dùng giao diện HTML tương thích với email client, nhận diệ
 
 Ứng dụng không chạy migration tự động khi khởi động. Với database hiện có, không chạy lại `database.sql`. Các API WF-06 được điều chỉnh để dùng các bảng, cột và trạng thái trong database đã cung cấp; không cần migration 016 cho các API này. Migration 016 dành cho schema WF-06 mới hơn và thay đổi constraint trạng thái issue, vì vậy không áp dụng migration đó lên database đang dùng schema cũ này.
 
+Migration `044_remove_cultivation_protocols.sql` gỡ hai bảng giao thức canh tác và khóa ngoại cùng cột liên kết trong phiên trồng trên database hiện có. Schema trong `database.sql` đã bao gồm thay đổi này.
+
 ### WF-06 — Mushroom disease diagnosis and treatment
 
 Các endpoint WF-06 tương thích với schema hiện có: issue dùng các trạng thái `OPEN`, `WAITING_EXPERT`, `IN_PROGRESS`, `MONITORING`, `RESOLVED`; consultation dùng `PENDING`, `IN_PROGRESS`, `ANSWERED`, `CLOSED`. Sau khi chuyên gia yêu cầu bổ sung, consultation trở về `PENDING`, FO bổ sung thông tin rồi consultation trở lại `IN_PROGRESS`. `MONITORING` là trạng thái FO đã ghi kết quả xử lý và chờ chuyên gia; expert được phân công có thể chuyển issue sang `RESOLVED`.

@@ -302,32 +302,12 @@ CREATE TABLE public.shipments (
 );
 
 -- ---------- CULTIVATION ----------
-CREATE TABLE public.cultivation_protocols (
-  protocol_id      SERIAL PRIMARY KEY,
-  mushroom_type_id INTEGER NOT NULL REFERENCES public.mushroom_types(mushroom_type_id),
-  protocol_name    VARCHAR NOT NULL,
-  version          VARCHAR NOT NULL DEFAULT '1.0',
-  status           VARCHAR NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'INACTIVE')),
-  created_at       TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
 CREATE TABLE public.spawn_inventory (
   inventory_id     SERIAL PRIMARY KEY,
   mushroom_type_id INTEGER NOT NULL UNIQUE
     REFERENCES public.mushroom_types(mushroom_type_id),
   quantity         NUMERIC NOT NULL DEFAULT 0 CHECK (quantity >= 0),
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE TABLE public.cultivation_protocol_steps (
-  step_id             SERIAL PRIMARY KEY,
-  protocol_id         INTEGER NOT NULL REFERENCES public.cultivation_protocols(protocol_id),
-  step_order          INTEGER NOT NULL,
-  stage_name          VARCHAR NOT NULL,
-  duration_days       INTEGER NOT NULL CHECK (duration_days > 0),
-  instructions        TEXT,
-  target_temperature  NUMERIC,
-  target_humidity     NUMERIC
 );
 
 CREATE TABLE public.cultivation_sessions (
@@ -341,7 +321,6 @@ CREATE TABLE public.cultivation_sessions (
   harvest_date     DATE,
   created_at       TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
   order_item_id    INTEGER NOT NULL REFERENCES public.order_items(order_item_id),
-  protocol_id      INTEGER REFERENCES public.cultivation_protocols(protocol_id),
   CONSTRAINT chk_cultivation_session_harvest_status
     CHECK (harvest_status IN ('NOT_READY', 'HARVEST_READY')),
   CONSTRAINT fk_sessions_mushroom

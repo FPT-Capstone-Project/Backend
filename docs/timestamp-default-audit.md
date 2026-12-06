@@ -32,7 +32,6 @@ but are not confirmed failures in current API insert paths:
 
 - `disease_treatment_logs.performed_at`: current INSERT already supplies
   `COALESCE($5::timestamptz, now())`, so it does not rely on the missing default.
-- `cultivation_protocols.created_at`: no creation INSERT found in current src.
 - `spawn_inventory.updated_at`: current stock updates explicitly set this value;
   no stock-row creation INSERT found in current src.
 

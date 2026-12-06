@@ -87,8 +87,7 @@ trên tầng thì FLOOR dừng. LEGACY cũng kiểm tra loại nấm thực tế
 trong khi chạy, không cho profile đã duyệt bỏ qua loại nấm không khớp.
 
 Nguồn ngưỡng là min/max nhiệt độ và độ ẩm trong `mushroom_conditions`.
-`cultivation_protocol_steps.target_temperature/target_humidity` không thay thế ngưỡng AUTO;
-quy trình và giai đoạn trồng vẫn phục vụ theo dõi phiên. CO₂ đã bỏ khỏi schema và AUTO.
+Giai đoạn trồng vẫn phục vụ theo dõi phiên. CO₂ đã bỏ khỏi schema và AUTO.
 Khoảng chung là `min = max(các min)`, `max = min(các max)`.
 Thiếu nhiệt độ/độ ẩm, khoảng rỗng, độ ẩm chung rộng không quá 2 điểm phần trăm,
 hoặc nhiệt độ chung rộng dưới 1°C sẽ không sinh preset.

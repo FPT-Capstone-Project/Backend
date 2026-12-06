@@ -92,6 +92,20 @@ test('cultivation tray growth APIs work against the repository schema', async (t
     return request('/qr-growth-update', form({ qr_token: qrToken, growth_status: growthStatus, ...observations }));
   }
 
+  await t.test('lists cultivation sessions and returns session detail without a protocol field', async () => {
+    const list = await request('');
+    assert.equal(list.status, 200);
+    assert.equal(list.body.data.length, 3);
+    assert.ok(list.body.data.every((session) => !Object.hasOwn(session, 'protocol_id')));
+
+    const detail = await request('/1');
+    assert.equal(detail.status, 200);
+    assert.equal(detail.body.data.session_id, 1);
+    assert.equal(detail.body.data.current_stage, 'FRUITING_INITIATION');
+    assert.equal(detail.body.data.trays.length, 3);
+    assert.equal(Object.hasOwn(detail.body.data, 'protocol_id'), false);
+  });
+
   await t.test('validates access, multipart fields, QR tokens, assignments and lifecycle', async () => {
     const path = '/qr-growth-update';
     assert.equal((await request(path, form({}), null)).status, 401);

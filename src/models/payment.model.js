@@ -430,29 +430,20 @@ async function hasNewerPaymentAttempt(client, orderId, paymentId) {
 
 async function fulfillCultivationPlan(client, orderId, plan) {
   const { item, reservation, capacity, spawnQuantity } = plan;
-  const protocolResult = await client.query(
-    `SELECT protocol_id
-     FROM cultivation_protocols
-     WHERE mushroom_type_id = $1 AND status = 'ACTIVE'
-     ORDER BY created_at DESC, protocol_id DESC
-     LIMIT 1`,
-    [item.mushroom_type_id],
-  );
   const sessionResult = await client.query(
     `INSERT INTO cultivation_sessions (
        mushroom_type_id, start_at, duration_days, status, harvest_date,
-       order_item_id, protocol_id
+       order_item_id
      )
      VALUES (
        $1, CURRENT_TIMESTAMP, $2, 'PENDING',
-       CURRENT_DATE + $2::integer, $3, $4
+       CURRENT_DATE + $2::integer, $3
      )
      RETURNING session_id, mushroom_type_id, start_at, duration_days, status, harvest_date`,
     [
       item.mushroom_type_id,
       item.duration_days,
       item.order_item_id,
-      protocolResult.rows[0]?.protocol_id ?? null,
     ],
   );
   const session = sessionResult.rows[0];

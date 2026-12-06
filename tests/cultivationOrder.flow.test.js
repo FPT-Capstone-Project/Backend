@@ -29,7 +29,7 @@ function loadModels(db) {
   };
 }
 
-test('holds trays and spawn, then consumes both on successful PayOS payment', async (t) => {
+test('creates a session and consumes tray and spawn holds after PayOS payment on the current schema', async (t) => {
   const db = new PGlite();
   try {
     await db.exec(`
@@ -122,12 +122,6 @@ test('holds trays and spawn, then consumes both on successful PayOS payment', as
         payos_qr_code TEXT,
         expires_at TIMESTAMPTZ
       );
-      CREATE TABLE cultivation_protocols (
-        protocol_id SERIAL PRIMARY KEY,
-        mushroom_type_id INTEGER NOT NULL,
-        status VARCHAR NOT NULL,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-      );
       CREATE TABLE cultivation_sessions (
         session_id SERIAL PRIMARY KEY,
         mushroom_type_id INTEGER NOT NULL,
@@ -135,8 +129,7 @@ test('holds trays and spawn, then consumes both on successful PayOS payment', as
         duration_days INTEGER NOT NULL,
         status VARCHAR NOT NULL,
         harvest_date DATE,
-        order_item_id INTEGER NOT NULL,
-        protocol_id INTEGER
+        order_item_id INTEGER NOT NULL
       );
       CREATE TABLE inventory_transactions (
         transaction_id SERIAL PRIMARY KEY,
