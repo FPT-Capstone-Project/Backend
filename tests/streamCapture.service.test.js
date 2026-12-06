@@ -66,6 +66,16 @@ test('fails when FFmpeg exits without producing a frame', async () => {
   );
 });
 
+test('reports when FFmpeg is terminated by a signal', async () => {
+  const spawnProcess = () => createChildProcess((child) => {
+    process.nextTick(() => child.emit('close', null, 'SIGKILL'));
+  });
+  await assert.rejects(
+    captureJpegFrame('https://stream.example/live.m3u8', spawnProcess, 'ffmpeg'),
+    /terminated by SIGKILL/,
+  );
+});
+
 test('stops FFmpeg and rejects when the frame exceeds the size limit', async () => {
   let childProcess;
   const spawnProcess = () => createChildProcess((child) => {
