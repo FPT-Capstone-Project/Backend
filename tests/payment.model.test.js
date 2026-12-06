@@ -189,7 +189,6 @@ function loadPaymentModel({
         state.paymentPaidUpdates += 1;
         return { rows: [payment] };
       }
-      if (statement.startsWith('SELECT protocol_id FROM cultivation_protocols')) return { rows: [] };
       if (statement.startsWith('INSERT INTO cultivation_sessions')) {
         state.sessionsCreated += 1;
         return {

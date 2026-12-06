@@ -42,7 +42,10 @@ test('customer sessions include owned tray history without exposing reused tray 
     ALTER TABLE cultivation_sessions ADD COLUMN harvest_date DATE;
     ALTER TABLE cultivation_sessions ADD COLUMN duration_days INT;
     CREATE TABLE inventory_transactions (transaction_id INT, session_id INT, transaction_type TEXT, quantity INT);
-    CREATE TABLE cultivation_progress (progress_id INT, session_id INT, current_stage TEXT, progress_percent NUMERIC, updated_at TIMESTAMPTZ);
+    CREATE TABLE cultivation_progress (
+      progress_id INT, session_id INT, current_stage TEXT, progress_percent NUMERIC,
+      condition TEXT, description TEXT, updated_at TIMESTAMPTZ
+    );
     CREATE TABLE harvests (session_id INTEGER);
     CREATE TABLE harvest_requests (
       harvest_request_id INT, session_id INT, harvest_method TEXT, status TEXT,
@@ -73,8 +76,11 @@ test('customer sessions include owned tray history without exposing reused tray 
     assert.equal((await request(10, '?page=0')).status, 400);
     assert.equal((await request(10, '?status=INVALID')).status, 400);
     assert.equal((await request(10, '?status=ALL&status=COMPLETED')).status, 400);
-    const all = await (await request(10)).json();
+    const allResponse = await request(10);
+    assert.equal(allResponse.status, 200);
+    const all = await allResponse.json();
     assert.deepEqual(all.data.map((session) => session.session_id), [5, 4, 2, 1]);
+    assert.ok(all.data.every((session) => !Object.hasOwn(session, 'protocol_id')));
     const growing = await (await request(10, '?status=GROWING&page=1&pageSize=1')).json();
     assert.deepEqual(growing.pagination, { page: 1, pageSize: 1, total: 2, totalPages: 2 });
     assert.deepEqual(growing.data.map((session) => session.session_id), [5]);

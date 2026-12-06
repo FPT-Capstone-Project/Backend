@@ -13,8 +13,7 @@ không hardcode URL cũ, không đưa thông tin DB/MQTT hoặc secret backend v
   `ACTIVE` gắn khay bằng liên kết `ACTIVE` trong `cultivation_session_trays`.
 - Dùng cấu hình `config_source: "FLOOR"` và gợi ý từ backend. Không tự tính lại
   khoảng chung trên mobile; không chọn một loại nấm đại diện cho cả tầng.
-- Không dùng `cultivation_protocol_steps.target_temperature/target_humidity`
-  để thay ngưỡng AUTO. Không gửi các trường CO2/độ ẩm giá thể đã bỏ.
+- Không gửi các trường CO2/độ ẩm giá thể đã bỏ.
 
 ## 2. API
 

@@ -3,6 +3,44 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { PGlite } = require('@electric-sql/pglite');
 
+test('044 removes cultivation protocols and keeps session data and other foreign keys', async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(`
+    CREATE TABLE cultivation_protocols (protocol_id INT PRIMARY KEY);
+    CREATE TABLE cultivation_protocol_steps (
+      step_id INT PRIMARY KEY, protocol_id INT REFERENCES cultivation_protocols
+    );
+    CREATE TABLE order_items (order_item_id INT PRIMARY KEY);
+    CREATE TABLE cultivation_sessions (
+      session_id INT PRIMARY KEY, order_item_id INT NOT NULL REFERENCES order_items,
+      protocol_id INT REFERENCES cultivation_protocols
+    );
+    CREATE TABLE cultivation_progress (
+      session_id INT REFERENCES cultivation_sessions, current_stage TEXT NOT NULL
+    );
+    INSERT INTO cultivation_protocols VALUES (1);
+    INSERT INTO cultivation_protocol_steps VALUES (1, 1);
+    INSERT INTO order_items VALUES (1);
+    INSERT INTO cultivation_sessions VALUES (1, 1, 1);
+    INSERT INTO cultivation_progress VALUES (1, 'SPAWN_RESTING');
+  `);
+
+  const migration = fs.readFileSync('migrations/044_remove_cultivation_protocols.sql', 'utf8');
+  await db.exec(migration);
+  await db.exec(migration);
+
+  for (const table of ['cultivation_protocols', 'cultivation_protocol_steps']) {
+    assert.equal((await db.query('SELECT to_regclass($1) AS table_name', [`public.${table}`])).rows[0].table_name, null);
+  }
+  assert.deepEqual((await db.query('SELECT * FROM cultivation_sessions')).rows,
+    [{ session_id: 1, order_item_id: 1 }]);
+  assert.deepEqual((await db.query('SELECT * FROM cultivation_progress')).rows,
+    [{ session_id: 1, current_stage: 'SPAWN_RESTING' }]);
+  await assert.rejects(db.exec('INSERT INTO cultivation_sessions VALUES (2, 999)'), { code: '23503' });
+  await assert.rejects(db.exec('DELETE FROM cultivation_sessions WHERE session_id = 1'), { code: '23503' });
+});
+
 test('015 upgrades existing harvest and treatment schema idempotently', async () => {
   const db = new PGlite();
   try {
