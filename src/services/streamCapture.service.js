@@ -96,12 +96,17 @@ function captureJpegFrame(streamUrl, spawnProcess = spawn, executable = ffmpegPa
     child.on('error', () => {
       finish(new AppError('Unable to start FFmpeg for Imou HD stream capture', 502));
     });
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       if (code !== 0 || size === 0) {
         const diagnostic = sanitizeFfmpegDiagnostic(
           Buffer.concat(diagnosticChunks, diagnosticSize).toString('utf8'),
         );
-        const reason = diagnostic || `FFmpeg exited with code ${code}`;
+        const exitReason = code === null
+          ? `FFmpeg was terminated${signal ? ` by ${signal}` : ' without an exit status'}`
+          : `FFmpeg exited with code ${code}`;
+        const reason = code === null && diagnostic
+          ? `${exitReason}: ${diagnostic}`
+          : diagnostic || exitReason;
         finish(new AppError(
           `Unable to capture a frame from the Imou HD stream: ${reason}`,
           502,
