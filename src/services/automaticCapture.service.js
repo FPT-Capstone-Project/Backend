@@ -168,7 +168,7 @@ async function captureAndCreateInspections(rawCameraId, inspectedBy, scheduledAt
 
   let snapshot;
   try {
-    snapshot = await cameraService.captureHighQualitySnapshot(cameraId);
+    snapshot = await cameraService.captureSnapshot(cameraId);
   } catch (error) {
     await failCapture(log.log_id, error);
     throw error;

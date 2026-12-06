@@ -31,7 +31,7 @@ test('emits one private-session event for each automatic tray inspection saved',
   try {
     require.cache[modulePaths[0]] = { exports: model };
     require.cache[modulePaths[1]] = {
-      exports: { captureHighQualitySnapshot: async () => ({
+      exports: { captureSnapshot: async () => ({
         snapshotUrl: 'https://images.example.test/capture.jpg',
         capturedAt: '2026-11-28T05:30:00.000Z',
       }) },
