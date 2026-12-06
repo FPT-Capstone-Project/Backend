@@ -7,6 +7,7 @@ const { captureJpegFrame } = require('../src/services/streamCapture.service');
 function createChildProcess(onSpawn) {
   const child = new EventEmitter();
   child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
   child.kill = () => {
     child.killed = true;
   };
@@ -34,7 +35,7 @@ test('captures one JPEG frame from an HTTPS stream using FFmpeg', async () => {
   assert.equal(command.executable, 'ffmpeg');
   assert.equal(command.args[command.args.indexOf('-i') + 1], 'https://stream.example/live.m3u8');
   assert.equal(command.args[command.args.indexOf('-frames:v') + 1], '1');
-  assert.deepEqual(command.options.stdio, ['ignore', 'pipe', 'ignore']);
+  assert.deepEqual(command.options.stdio, ['ignore', 'pipe', 'pipe']);
 });
 
 test('rejects non-HTTPS URLs before starting FFmpeg', async () => {
@@ -48,11 +49,20 @@ test('rejects non-HTTPS URLs before starting FFmpeg', async () => {
 
 test('fails when FFmpeg exits without producing a frame', async () => {
   const spawnProcess = () => createChildProcess((child) => {
-    process.nextTick(() => child.emit('close', 1));
+    process.nextTick(() => {
+      child.stderr.end(
+        'HTTP error 403 from https://stream.example/playlist.m3u8?token=private',
+      );
+      child.emit('close', 1);
+    });
   });
   await assert.rejects(
     captureJpegFrame('https://stream.example/live.m3u8', spawnProcess, 'ffmpeg'),
-    /Unable to capture a frame/,
+    (error) => {
+      assert.match(error.message, /HTTP error 403/);
+      assert.doesNotMatch(error.message, /private|token=/);
+      return true;
+    },
   );
 });
 
