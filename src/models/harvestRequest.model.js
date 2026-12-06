@@ -412,13 +412,15 @@ async function completeHarvestRequest(client, request) {
        AND status NOT IN ('COMPLETED', 'CANCELLED')`,
     [request.order_id],
   );
+  let orderCompleted = false;
   if (Number(remainingSessions.rows[0]?.total || 0) === 0) {
-    await client.query(
+    const updated = await client.query(
       `UPDATE orders
        SET status = 'COMPLETED'
        WHERE order_id = $1 AND status IN ('CONFIRMED', 'PROCESSING')`,
       [request.order_id],
     );
+    orderCompleted = updated.rowCount > 0;
   }
   // WF-05 handles physical tray sanitation after harvest.
   await client.query(
@@ -439,6 +441,7 @@ async function completeHarvestRequest(client, request) {
              'CULTIVATION_SESSION', $2)`,
     [request.customer_id, request.session_id],
   );
+  return orderCompleted;
 }
 
 async function findAllForAdmin() {

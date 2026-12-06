@@ -1,3 +1,4 @@
+const { publishAutoRun } = require('../socket');
 const repository = require('../models/autoMisting.model');
 const mqtt = require('./iotMqtt.service');
 const AppError = require('../utils/app-error');
@@ -70,14 +71,16 @@ function createService(repo=repository, publisher=mqtt, command=(...args)=>requi
  }
  async function log(id,run,event,reason,details) {return repo.log(id,run,event,reason,details);}
  async function stopRecord(id,user,reason,status='STOPPED') {
-  return repo.transaction(async()=>{
-  await repo.endRun(id,user,reason,status);
-  const rt=await repo.runtime(id);
-  const active=['ON_REQUESTED','MISTING','OFF_PENDING'].includes(rt.control_state);
-  await repo.runtimeSet(id,{control_state:active?'OFF_PENDING':'DISABLED',last_error:status==='FAULT'?reason:null,
-   ...(rt.fan_state && rt.fan_state!=='STOPPED'?{fan_state:'OFF_PENDING',fan_after_off:'STOP',fan_requested_at:new Date(now()),fan_deadline_at:null,fan_retry_at:null}:{})});
-  return active;
+  const {active, ended} = await repo.transaction(async()=>{
+   const ended = await repo.endRun(id,user,reason,status);
+   const rt=await repo.runtime(id);
+   const active=['ON_REQUESTED','MISTING','OFF_PENDING'].includes(rt.control_state);
+   await repo.runtimeSet(id,{control_state:active?'OFF_PENDING':'DISABLED',last_error:status==='FAULT'?reason:null,
+    ...(rt.fan_state && rt.fan_state!=='STOPPED'?{fan_state:'OFF_PENDING',fan_after_off:'STOP',fan_requested_at:new Date(now()),fan_deadline_at:null,fan_retry_at:null}:{})});
+   return {active, ended};
   });
+  for (const run of ended) publishAutoRun(run);
+  return active;
  }
  async function requestOff(f,run,reason) {
   return repo.lockChannel(f.master_id,f.misting_ssr_channel,()=>requestOffLocked(f,run,reason));
@@ -318,12 +321,14 @@ function createService(repo=repository, publisher=mqtt, command=(...args)=>requi
       const fresh=await env(id,c);if(!fresh.healthy && !fresh.spreadBlocked)throw new AppError(fresh.reason,409);
       await verifyProfile(id,c);
      }
-     return repo.transaction(async()=>{
+     const started=await repo.transaction(async()=>{
      const run=await repo.createRun(id,c,user,dry);
      await repo.runtimeSet(id,{...fan.initialRuntime(f,c),run_id:run.id,control_state:'IDLE',demand:false,cooling_demand:false,last_reason:null,cycle_id:null,pulse_started_at:null,pulse_deadline_at:null,cooldown_until:null,off_requested_at:null,last_error:null,last_evaluated_at:null});
      await log(id,run,'START',dry?'Người vận hành đã bắt đầu chạy mô phỏng':'Người vận hành đã chủ động bật chế độ tự động điều khiển thiết bị thực');
      return {mode:'AUTO',run};
      });
+     publishAutoRun(started.run);
+     return started;
     });
    });
   },

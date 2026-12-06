@@ -1,4 +1,4 @@
-const { publishConsultationUpdate } = require('../socket');
+const { publishConsultationUpdate, publishCustomerConsultation } = require('../socket');
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
 
@@ -426,7 +426,14 @@ async function createConsultation(issueId, question, createdBy) {
   try {
     await client.query('BEGIN');
     const issueResult = await client.query(
-      `SELECT issue_id, status FROM cultivation_issues WHERE issue_id = $1 FOR UPDATE`,
+      `SELECT ci.issue_id, ci.status, s.session_id, o.user_id AS customer_id
+       FROM cultivation_issues ci
+       LEFT JOIN cultivation_session_trays st ON st.session_tray_id = ci.session_tray_id
+       LEFT JOIN spawn_inspections spi ON spi.inspection_id = ci.spawn_inspection_id
+       LEFT JOIN cultivation_sessions s ON s.session_id = COALESCE(st.session_id, spi.session_id)
+       LEFT JOIN order_items oi ON oi.order_item_id = s.order_item_id
+       LEFT JOIN orders o ON o.order_id = oi.order_id
+       WHERE ci.issue_id = $1 FOR UPDATE OF ci`,
       [issueId],
     );
     const issue = issueResult.rows[0];
@@ -466,6 +473,7 @@ async function createConsultation(issueId, question, createdBy) {
       [`New expert consultation requested for issue ${issueId}.`, createdBy, result.rows[0].consultation_id],
     );
     await client.query('COMMIT');
+    publishCustomerConsultation(issue.customer_id, issue.session_id);
     publishConsultationUpdate(result.rows[0].consultation_id, 'REQUESTED');
     return publicConsultation(result.rows[0]);
   } catch (error) {
