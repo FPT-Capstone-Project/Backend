@@ -207,7 +207,39 @@ function publishConsultationUpdate(consultationId, changeType, refreshQueue = tr
   }
 }
 
+// Queue refreshes carry no case data. REST enforces per-record access.
+function publishWorkflow(rooms, event, payload) {
+  if (!socketServer) return;
+  try {
+    socketServer.to(rooms).emit(event, payload);
+  } catch (error) {
+    console.error('Unable to publish workflow update:', event, error.message);
+  }
+}
+
+function publishOrderUpdate(userId, orderId) {
+  publishWorkflow(['admin', 'farm-operator', `user:${userId}`], 'order:updated', { orderId: Number(orderId) });
+}
+
+function publishComplaintUpdate(customerId) {
+  publishWorkflow(['admin', 'farm-operator', `user:${customerId}`], 'complaint:updated', {});
+}
+
+function publishCustomerConsultation(userId, sessionId) {
+  if (userId) publishWorkflow(`user:${userId}`, 'consultation:created', { sessionId: Number(sessionId) });
+}
+
+function publishAutoRun(run) {
+  publishWorkflow(['admin', 'farm-operator'], 'iot:auto.updated', {
+    floorId: run.floor_id, runId: run.id, status: run.status, reason: run.stop_reason || null,
+  });
+}
+
 module.exports = {
+  publishOrderUpdate,
+  publishComplaintUpdate,
+  publishCustomerConsultation,
+  publishAutoRun,
   createSocketServer,
   initializeSocketServer,
   getSocketServer,

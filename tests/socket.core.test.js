@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const jwt = require('jsonwebtoken');
 const { io: connect } = require('socket.io-client');
-const { createSocketServer, initializeSocketServer, emitToUser } = require('../src/socket');
+const { createSocketServer, initializeSocketServer, emitToUser,
+  publishAutoRun, publishOrderUpdate, publishComplaintUpdate, publishCustomerConsultation } = require('../src/socket');
 
 const JWT_SECRET = 'socket-core-test-secret';
 
@@ -27,9 +28,11 @@ test('authenticates sockets, assigns user identity and isolates user rooms', asy
   const io = initializeSocketServer(server, {
     jwtSecret: JWT_SECRET,
     corsOrigins: ['*'],
-    findUserById: async (userId) => userId === 7
-      ? { user_id: 7, role_id: 3, status: 'ACTIVE', role_name: 'Customer' }
-      : null,
+    findUserById: async id => ({
+      7: { user_id: 7, role_id: 3, status: 'ACTIVE', role_name: 'Customer' },
+      9: { user_id: 9, role_id: 2, status: 'ACTIVE', role_name: 'Farm Operator' },
+      10: { user_id: 10, role_id: 3, status: 'ACTIVE', role_name: 'Customer' },
+    })[id],
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
@@ -62,6 +65,30 @@ test('authenticates sockets, assigns user identity and isolates user rooms', asy
     const delivered = new Promise((resolve) => customer.once('private:update', resolve));
     emitToUser(7, 'private:update', { value: 'user-only' });
     assert.deepEqual(await delivered, { value: 'user-only' });
+
+    const operator = makeClient({ auth: { token: createToken(9) } });
+    const otherCustomer = makeClient({ auth: { token: createToken(10) } });
+    await Promise.all([waitForConnection(operator), waitForConnection(otherCustomer)]);
+    const recipients = [customer, operator, otherCustomer];
+    const events = recipients.map(() => []);
+    recipients.forEach((client, index) => client.onAny((name, payload) => {
+      if (name !== 'end-of-test') events[index].push([name, payload]);
+    }));
+    publishOrderUpdate(7, 22);
+    publishComplaintUpdate(7);
+    publishCustomerConsultation(7, 31);
+    publishAutoRun({ id: 17, floor_id: 2, status: 'FAULT', stop_reason: 'sensor offline' });
+    // Socket.IO preserves ordering, including this final marker for each client.
+    const flushed = recipients.map(client => new Promise(resolve => client.once('end-of-test', resolve)));
+    io.emit('end-of-test');
+    await Promise.all(flushed);
+    const order = ['order:updated', { orderId: 22 }];
+    const complaint = ['complaint:updated', {}];
+    assert.deepEqual(events, [
+      [order, complaint, ['consultation:created', { sessionId: 31 }]],
+      [order, complaint, ['iot:auto.updated', { floorId: 2, runId: 17, status: 'FAULT', reason: 'sensor offline' }]],
+      [],
+    ]);
   } finally {
     for (const client of clients) client.close();
     await new Promise((resolve) => io.close(resolve));

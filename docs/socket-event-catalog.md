@@ -78,6 +78,17 @@ Sent to the order owner's private `user:{userId}` room after the application pro
 
 Use the event to refresh the order's payment state through REST. It is not a payment confirmation; PayOS remains the payment authority.
 
+### Mobile workflow updates
+
+| Event | Recipients | Payload and trigger |
+| --- | --- | --- |
+| `complaint:updated` | Complaint owner, Admin and Farm Operator | Empty object after creation, reply, assignment or status change. Refresh the authorized REST list or detail. |
+| `order:updated` | Order owner, Admin and Farm Operator | `{ orderId }` after creation or order status changes, including cancellation and completion. |
+| `consultation:created` | Customer who owns the cultivation session | `{ sessionId }` after creation. Refresh the consultation list even if the client has never subscribed to the new consultation. |
+| `iot:auto.updated` | Admin and Farm Operator | `{ floorId, runId, status, reason }` after an auto run starts or ends. Status is `RUNNING`, `STOPPED` or `FAULT`. The reason is nullable. |
+
+These events use the existing private user and role rooms. Mobile refreshes data on reconnect. A foreground operator receives an in-app alert for a run that ends in `FAULT`.
+
 ### `cultivation:session.updated`
 
 Sent to the authorized `session:{sessionId}` room after the related application mutation succeeds.

@@ -1,3 +1,4 @@
+const { publishOrderUpdate } = require('../socket');
 const pool = require('../config/db');
 const { completeHarvestRequest } = require('./harvestRequest.model');
 const { createForHarvest } = require('./shipment.model');
@@ -114,8 +115,9 @@ async function create(sessionId, data, harvestedBy) {
     if (!result.rows.length) throw new AppError('Harvest already completed for this session', 409);
     const receiving = { ...session, ...request, session_id: sessionId };
     if (request.harvest_method === 'DELIVERY') await createForHarvest(client, receiving);
-    await completeHarvestRequest(client, receiving);
+    const orderCompleted = await completeHarvestRequest(client, receiving);
     await client.query('COMMIT');
+    if (orderCompleted) publishOrderUpdate(receiving.customer_id, receiving.order_id);
     return result.rows[0];
   } catch (error) {
     await client.query('ROLLBACK');
