@@ -1,3 +1,4 @@
+const { publishOrderUpdate } = require('../socket');
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
 const { getProgressPercentForStage } = require('../utils/cultivation-progress-percent');
@@ -1326,6 +1327,7 @@ async function completeForAdmin(sessionId, note) {
     );
 
     await client.query('COMMIT');
+    if (orderStatus !== session.order_status) publishOrderUpdate(session.user_id, session.order_id);
     return {
       session: updatedSessionResult.rows[0],
       orderStatus,
@@ -1411,6 +1413,7 @@ async function cancelForAdmin(sessionId, reason) {
     );
 
     await client.query('COMMIT');
+    if (orderResult.rows[0]?.status !== session.order_status) publishOrderUpdate(session.user_id, session.order_id);
     return {
       session: updatedSessionResult.rows[0],
       order: orderResult.rows[0],

@@ -1,3 +1,4 @@
+const { publishOrderUpdate } = require('../socket');
 const env = require('../config/env');
 const paymentModel = require('../models/payment.model');
 const paymentRealtime = require('./paymentRealtime.service');
@@ -173,6 +174,7 @@ function publishStatusIfChanged(before, after) {
   if (!before || !after
     || (before.order_status === after.order_status
       && before.payment_status === after.payment_status)) return;
+  if (before.order_status !== after.order_status) publishOrderUpdate(after.user_id, after.order_id);
   paymentRealtime.publishOrderPaymentStatus(
     after.user_id,
     after.order_id,

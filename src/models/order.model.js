@@ -1,3 +1,4 @@
+const { publishOrderUpdate } = require('../socket');
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
 const {
@@ -162,6 +163,7 @@ async function cancelOrderForUser(orderId, userId) {
     );
 
     await client.query('COMMIT');
+    publishOrderUpdate(userId, orderId);
     return updateResult.rows[0];
   } catch (error) {
     await client.query('ROLLBACK');
@@ -263,6 +265,7 @@ async function createCultivationOrder({
     });
 
     await client.query('COMMIT');
+    publishOrderUpdate(userId, order.order_id);
     return {
       ...order,
       items: [{

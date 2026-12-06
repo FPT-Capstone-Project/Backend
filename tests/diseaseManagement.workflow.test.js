@@ -741,10 +741,12 @@ test('a committed consultation message reaches a subscribed phone and REST ident
   const secret = 'consultation-workflow-test';
   const io = require('../src/socket').initializeSocketServer(server, {
     corsOrigins: ['*'], jwtSecret: secret,
-    findUserById: async () => ({ role_id: 2, role_name: 'Farm Operator', status: 'ACTIVE' }),
+    findUserById: async id => id === 3
+      ? { role_id: 3, role_name: 'Customer', status: 'ACTIVE' }
+      : { role_id: 2, role_name: 'Farm Operator', status: 'ACTIVE' },
     authorizeRoom: async (_actor, type, id) => type === 'consultation' && id === 1,
   });
-  let client;
+  let client, customer;
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     client = connect(`http://127.0.0.1:${server.address().port}`, {
@@ -754,9 +756,15 @@ test('a committed consultation message reaches a subscribed phone and REST ident
     const issue = await service.createIssue(user(2, 2), {
       spawnInspectionId: 1, issueType: 'CONTAMINATION', title: 'Photos', description: 'Review',
     });
+    customer = connect(`http://127.0.0.1:${server.address().port}`, {
+      auth: { token: jwt.sign({ sub: '3' }, secret) }, transports: ['websocket'], reconnection: false,
+    });
+    await once(customer, 'connect');
+    const customerUpdate = once(customer, 'consultation:created');
     const queue = once(client, 'consultation:queue.updated');
     const consultation = await service.createConsultation(user(1, 1), issue.issue_id, { question: 'Review this photo' });
     assert.deepEqual(await queue, [{}]);
+    assert.deepEqual(await customerUpdate, [{ sessionId: 3 }]);
     const id = Number(consultation.consultation_id);
     assert.equal((await client.timeout(2500).emitWithAck('room:join', { type: 'consultation', id })).ok, true);
     const assigned = once(client, 'consultation:updated');
@@ -770,6 +778,7 @@ test('a committed consultation message reaches a subscribed phone and REST ident
     assert.equal(detail.reported_by_name, 'Operator');
     assert.deepEqual(detail.messages.map(message => message.sender_name), ['Admin', 'Expert']);
   } finally {
+    customer?.close();
     client?.close();
     await new Promise(resolve => io.close(resolve));
     await db.close();

@@ -1,3 +1,4 @@
+const { publishComplaintUpdate } = require('../socket');
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
 
@@ -7,8 +8,9 @@ async function transaction(work) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const result = await work(client);
+    const { result, customerId } = await work(client);
     await client.query('COMMIT');
+    publishComplaintUpdate(customerId);
     return result;
   } catch (error) {
     await client.query('ROLLBACK');
@@ -94,7 +96,7 @@ async function create(data, actor, uploadImages) {
       `Khách hàng vừa gửi khiếu nại #${result.rows[0].complaint_id} cho đơn hàng #${data.orderId}.`,
       'Có khiếu nại mới',
     );
-    return result.rows[0];
+    return { result: result.rows[0], customerId: actor.user_id };
   });
 }
 
@@ -166,7 +168,7 @@ async function reply(id, message, actor, uploadImages = async () => []) {
         'Khiếu nại có thông tin bổ sung',
       );
     }
-    return result.rows[0];
+    return { result: result.rows[0], customerId: complaint.customer_id };
   });
 }
 
@@ -224,7 +226,7 @@ async function update(id, data, actor) {
         'Khiếu nại đã cập nhật',
       );
     }
-    return result.rows[0];
+    return { result: result.rows[0], customerId: complaint.customer_id };
   });
 }
 
