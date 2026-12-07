@@ -4,6 +4,31 @@ const AppError = require('../utils/app-error');
 const { getProgressPercentForStage } = require('../utils/cultivation-progress-percent');
 const { enqueueHarvestReady } = require('./emailOutbox.model');
 
+const trayGrowthStages = "('FRUITING_INITIATION', 'PINNING', 'YOUNG_FRUITING', 'MATURATION')";
+const inspectionHistoryStage = `COALESCE(
+  recorded_stage.growth_status, progress.current_stage,
+  CASE WHEN i.inspection_date >= st.assigned_at THEN 'FRUITING_INITIATION' END
+)`;
+const inspectionHistoryJoins = `
+  LEFT JOIN LATERAL (
+    SELECT prior.growth_status
+    FROM cultivation_inspections prior
+    WHERE prior.session_tray_id = i.session_tray_id
+      AND (prior.inspection_date, prior.inspection_id) <= (i.inspection_date, i.inspection_id)
+      AND prior.growth_status IN ${trayGrowthStages}
+    ORDER BY prior.inspection_date DESC, prior.inspection_id DESC
+    LIMIT 1
+  ) recorded_stage ON TRUE
+  LEFT JOIN LATERAL (
+    SELECT cp.current_stage, cp.progress_percent
+    FROM cultivation_progress cp
+    WHERE cp.session_id = st.session_id
+      AND cp.current_stage IN ${trayGrowthStages}
+      AND cp.updated_at <= i.inspection_date
+    ORDER BY cp.updated_at DESC, cp.progress_id DESC
+    LIMIT 1
+  ) progress ON TRUE`;
+
 const sessionFrom = `
   FROM cultivation_sessions s
   INNER JOIN order_items oi ON oi.order_item_id = s.order_item_id
@@ -204,7 +229,7 @@ async function findDailyInspectionHistoryForAdmin(sessionId, { limit, offset }) 
               t.tray_code AS "trayCode", t.tray_name AS "trayName",
               st.status AS "assignmentStatus",
               i.inspection_date AS "inspectionDate",
-              COALESCE(i.growth_status, progress.current_stage) AS "growthStage",
+              ${inspectionHistoryStage} AS "growthStage",
               progress.progress_percent AS "growthProgress",
               i.tray_condition AS "trayCondition",
               i.mushroom_condition AS "mushroomCondition",
@@ -224,14 +249,7 @@ async function findDailyInspectionHistoryForAdmin(sessionId, { limit, offset }) 
        INNER JOIN cultivation_session_trays st ON st.session_tray_id = i.session_tray_id
        INNER JOIN cultivation_trays t ON t.tray_id = st.tray_id
        INNER JOIN users u ON u.user_id = i.inspected_by
-       LEFT JOIN LATERAL (
-         SELECT cp.current_stage, cp.progress_percent
-         FROM cultivation_progress cp
-         WHERE cp.session_id = st.session_id
-           AND cp.updated_at <= i.inspection_date
-         ORDER BY cp.updated_at DESC, cp.progress_id DESC
-         LIMIT 1
-       ) progress ON TRUE
+       ${inspectionHistoryJoins}
        WHERE st.session_id = $1
        ORDER BY i.inspection_date DESC, i.inspection_id DESC
        LIMIT $2 OFFSET $3`,
@@ -265,7 +283,7 @@ async function findDailyInspectionHistoryForTray(sessionId, sessionTrayId, { lim
       `SELECT i.inspection_id AS "inspectionId",
               i.session_tray_id AS "sessionTrayId",
               i.inspection_date AS "inspectionDate",
-              COALESCE(i.growth_status, progress.current_stage) AS "growthStage",
+              ${inspectionHistoryStage} AS "growthStage",
               progress.progress_percent AS "growthProgress",
               i.tray_condition AS "trayCondition",
               i.mushroom_condition AS "mushroomCondition",
@@ -284,14 +302,7 @@ async function findDailyInspectionHistoryForTray(sessionId, sessionTrayId, { lim
        FROM cultivation_inspections i
        INNER JOIN users u ON u.user_id = i.inspected_by
        INNER JOIN cultivation_session_trays st ON st.session_tray_id = i.session_tray_id
-       LEFT JOIN LATERAL (
-         SELECT cp.current_stage, cp.progress_percent
-         FROM cultivation_progress cp
-         WHERE cp.session_id = st.session_id
-           AND cp.updated_at <= i.inspection_date
-         ORDER BY cp.updated_at DESC, cp.progress_id DESC
-         LIMIT 1
-       ) progress ON TRUE
+       ${inspectionHistoryJoins}
        WHERE i.session_tray_id = $1
        ORDER BY i.inspection_date DESC, i.inspection_id DESC
        LIMIT $2 OFFSET $3`,

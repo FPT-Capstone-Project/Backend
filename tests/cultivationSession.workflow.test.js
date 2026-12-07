@@ -176,17 +176,20 @@ test('both histories prefer the inspection stage and fall back to session progre
   const db = await setupDatabase();
   try {
     const model = loadModel(db);
-    const { rows: [assignment] } = await db.query(`INSERT INTO cultivation_session_trays (session_id, tray_id, status)
-      VALUES (1, 1, 'ACTIVE') RETURNING session_tray_id`);
+    const { rows: [assignment] } = await db.query(`INSERT INTO cultivation_session_trays (session_id, tray_id, status, assigned_at)
+      VALUES (1, 1, 'ACTIVE', '2026-09-30T07:00:00Z') RETURNING session_tray_id`);
     await db.exec(`
       INSERT INTO cultivation_progress
         (session_id, current_stage, progress_percent, updated_at)
       VALUES
+        (1, 'SPAWN_PENDING', 0, '2026-09-29T08:00:00Z'),
         (1, 'PINNING', 25, '2026-10-01T08:00:00Z'),
         (1, 'YOUNG_FRUITING', 60, '2026-10-03T08:00:00Z');
       INSERT INTO cultivation_inspections
         (session_tray_id, inspected_by, inspection_date, tray_condition, growth_status)
       VALUES
+        (${assignment.session_tray_id}, 1, '2026-09-30T08:00:00Z', 'Initial photo', NULL),
+        (${assignment.session_tray_id}, 1, '2026-10-05T08:00:00Z', 'Follow-up photo', NULL),
         (${assignment.session_tray_id}, 1, '2026-10-02T08:00:00Z', 'First check', NULL),
         (${assignment.session_tray_id}, 1, '2026-10-04T08:00:00Z', 'Second check', 'MATURATION');
     `);
@@ -196,8 +199,8 @@ test('both histories prefer the inspection stage and fall back to session progre
 
     for (const inspections of [sessionHistory.inspections, trayHistory.inspections]) {
       assert.deepEqual(
-        inspections.map(({ growthStage, growthProgress }) => [growthStage, Number(growthProgress)]),
-        [['MATURATION', 60], ['PINNING', 25]],
+        inspections.map(({ growthStage, growthProgress }) => [growthStage, growthProgress === null ? null : Number(growthProgress)]),
+        [['MATURATION', 60], ['MATURATION', 60], ['PINNING', 25], ['FRUITING_INITIATION', null]],
       );
     }
   } finally {
