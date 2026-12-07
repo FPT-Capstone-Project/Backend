@@ -1,6 +1,7 @@
 const { publishOrderUpdate } = require('../socket');
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
+const { summarize: summarizeGrowingConditions } = require('../services/autoMisting.profile');
 const { getProgressPercentForStage } = require('../utils/cultivation-progress-percent');
 const { enqueueHarvestReady } = require('./emailOutbox.model');
 
@@ -434,6 +435,32 @@ async function assignTraysForAdmin(sessionId, data) {
     );
     if (occupiedAssignments.rows.length > 0) {
       throw new AppError('One or more selected cultivation trays are already assigned', 409, 'TRAY_UNAVAILABLE');
+    }
+
+    // The floor lock serializes assignments even when operators select different trays.
+    const { rows: profiles } = await client.query(
+      `WITH floor_species AS (
+         SELECT $2::integer AS mushroom_type_id
+         UNION
+         SELECT s.mushroom_type_id
+         FROM cultivation_session_trays st
+         JOIN cultivation_sessions s ON s.session_id = st.session_id
+         JOIN cultivation_trays t ON t.tray_id = st.tray_id
+         WHERE t.floor_id = $1 AND st.status = 'ACTIVE'
+           AND s.status IN ('CULTIVATING', 'HARVEST_READY', 'HARVESTING')
+       )
+       SELECT f.mushroom_type_id, c.temperature_min, c.temperature_max, c.humidity_min, c.humidity_max
+       FROM floor_species f LEFT JOIN mushroom_conditions c USING (mushroom_type_id)`,
+      [floorId, session.mushroom_type_id],
+    );
+    if (profiles.some(profile => Number(profile.mushroom_type_id) !== Number(session.mushroom_type_id))) {
+      const { issues } = summarizeGrowingConditions(profiles);
+      if (issues.length) {
+        throw new AppError(
+          `${issues.join('. ')}. Vui lòng chọn tầng khác để xếp khay.`,
+          409, 'INCOMPATIBLE_FLOOR_CONDITIONS',
+        );
+      }
     }
 
     const occupied = await client.query(
