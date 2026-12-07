@@ -962,6 +962,10 @@ CREATE UNIQUE INDEX uq_cultivation_trays_qr_token
   WHERE qr_token IS NOT NULL;
 CREATE INDEX idx_notifications_user_unread   ON public.notifications(user_id, is_read);
 CREATE INDEX idx_sensor_readings_master_time ON public.iot_sensor_readings(master_id, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_iot_readings_floor_report_time
+  ON public.iot_sensor_readings (master_id, node_address, received_at)
+  INCLUDE (temperature, humidity)
+  WHERE is_valid AND NOT retained;
 CREATE INDEX idx_ssr_states_master_channel   ON public.iot_ssr_states(master_id, channel);
 CREATE INDEX idx_device_commands_master      ON public.iot_device_commands(master_id, requested_at DESC);
 CREATE INDEX idx_auto_logs_floor_time        ON public.iot_auto_control_logs(floor_id, created_at DESC);

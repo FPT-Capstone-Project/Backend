@@ -149,22 +149,36 @@ async function findSessionReport(sessionId) {
          WHERE s.session_id = $1
          GROUP BY s.session_id, s.start_at, s.end_at,
                   f.floor_id, f.master_id, f.node_address
-       ), sensor_points AS (
-         SELECT sf.session_id, sf.floor_id,
-                date_bin(INTERVAL '10 minutes', r.received_at, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS period_start,
-                AVG(r.temperature) FILTER (WHERE r.temperature BETWEEN -40 AND 125) AS temperature_avg,
-                AVG(r.humidity) FILTER (WHERE r.humidity BETWEEN 0 AND 100) AS humidity_avg
+       ), buckets AS (
+         SELECT sf.*, bucket AS period_start
          FROM session_floors sf
-         INNER JOIN iot_sensor_readings r
-           ON r.master_id = sf.master_id AND r.node_address = sf.node_address
-          AND r.received_at >= sf.assigned_at
-          AND r.received_at < COALESCE(sf.end_at, CURRENT_TIMESTAMP)
-          AND r.is_valid AND NOT r.retained
-         GROUP BY sf.session_id, sf.floor_id, period_start
+         CROSS JOIN LATERAL generate_series(
+           date_bin(INTERVAL '10 minutes', sf.assigned_at, TIMESTAMPTZ '2000-01-01 UTC'),
+           LEAST(sf.end_at, CURRENT_TIMESTAMP) - INTERVAL '1 microsecond',
+           INTERVAL '10 minutes'
+         ) bucket
+       ), floor_points AS (
+         SELECT b.session_id, b.period_start, h.growth_stage,
+                COALESCE(h.temperature_avg, raw.temperature_avg) AS temperature_avg,
+                COALESCE(h.humidity_avg, raw.humidity_avg) AS humidity_avg
+         FROM buckets b
+         LEFT JOIN cultivation_environment_history h
+           ON h.session_id = b.session_id AND h.floor_id = b.floor_id
+          AND h.period_start = b.period_start
+         LEFT JOIN LATERAL (
+           SELECT AVG(r.temperature) FILTER (WHERE r.temperature BETWEEN -40 AND 125) AS temperature_avg,
+                  AVG(r.humidity) FILTER (WHERE r.humidity BETWEEN 0 AND 100) AS humidity_avg
+           FROM iot_sensor_readings r
+           WHERE (h.temperature_avg IS NULL OR h.humidity_avg IS NULL)
+             AND r.master_id = b.master_id AND r.node_address = b.node_address
+             AND r.is_valid AND NOT r.retained
+             AND r.received_at >= GREATEST(b.period_start, b.assigned_at)
+             AND r.received_at < LEAST(b.period_start + INTERVAL '10 minutes', b.end_at, CURRENT_TIMESTAMP)
+         ) raw ON TRUE
        )
        SELECT points.period_start,
               points.period_start + INTERVAL '10 minutes' AS period_end,
-              COALESCE((
+              COALESCE(MAX(points.growth_stage), (
                 SELECT cp.current_stage
                 FROM cultivation_progress cp
                 WHERE cp.session_id = points.session_id
@@ -173,9 +187,10 @@ async function findSessionReport(sessionId) {
                 ORDER BY cp.updated_at DESC, cp.progress_id DESC
                 LIMIT 1
               ), 'UNKNOWN') AS growth_stage,
-              AVG(points.temperature_avg) FILTER (WHERE points.temperature_avg IS NOT NULL) AS temperature_avg,
-              AVG(points.humidity_avg) FILTER (WHERE points.humidity_avg IS NOT NULL) AS humidity_avg
-       FROM sensor_points points
+              AVG(points.temperature_avg) AS temperature_avg,
+              AVG(points.humidity_avg) AS humidity_avg
+       FROM floor_points points
+       WHERE points.temperature_avg IS NOT NULL OR points.humidity_avg IS NOT NULL
        GROUP BY points.session_id, points.period_start
        ORDER BY points.period_start ASC`,
       [sessionId],
@@ -216,7 +231,7 @@ async function findSessionDailyAverages(sessionId) {
        ) AS days(day)
        WHERE first_day IS NOT NULL
      )
-     SELECT calendar_days.date, daily_averages.temperature_avg, daily_averages.humidity_avg,
+     SELECT to_char(calendar_days.date, 'YYYY-MM-DD') AS date, daily_averages.temperature_avg, daily_averages.humidity_avg,
             COALESCE(daily_averages.bucket_count, 0)::int AS bucket_count
      FROM calendar_days
      LEFT JOIN daily_averages USING (date)
