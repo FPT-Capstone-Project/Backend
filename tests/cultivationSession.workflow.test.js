@@ -49,6 +49,10 @@ async function setupDatabase() {
       id SERIAL PRIMARY KEY, floor_id INTEGER, config_source TEXT,
       mushroom_type_id INTEGER, profile_approved BOOLEAN, source_profiles JSONB
     );
+    CREATE TABLE mushroom_conditions (
+      mushroom_type_id INTEGER PRIMARY KEY,
+      temperature_min NUMERIC, temperature_max NUMERIC, humidity_min NUMERIC, humidity_max NUMERIC
+    );
     CREATE TABLE cultivation_trays (
       tray_id SERIAL PRIMARY KEY,
       room_id INTEGER NOT NULL,
@@ -223,6 +227,32 @@ test('WF-03 lets the Farm Operator assign trays without an approved matching pro
       assert.equal(result.assigned_trays_count, 2);
     } finally { await db.close(); }
   }
+});
+
+test('WF-03 checks shared growing conditions before assigning a different species', async () => {
+  const db = await setupDatabase();
+  try {
+    const model = loadModel(db);
+    await db.exec(`
+      UPDATE cultivation_sessions SET mushroom_type_id=2, status='CULTIVATING' WHERE session_id=2;
+      UPDATE cultivation_session_trays SET session_id=2 WHERE tray_id=3;
+      UPDATE cultivation_trays SET status='OCCUPIED' WHERE tray_id=3;
+      INSERT INTO mushroom_conditions VALUES (1, 20, 25, 75, 85);
+    `);
+    const assign = () => model.assignTraysForAdmin(1, { floorId: 1, trayIds: [1, 2] });
+    for (const change of [
+      'INSERT INTO mushroom_conditions VALUES (2, NULL, NULL, 78, 88)',
+      'UPDATE mushroom_conditions SET temperature_min=40, temperature_max=45 WHERE mushroom_type_id=2',
+      'UPDATE mushroom_conditions SET temperature_min=22, temperature_max=27, humidity_min=45, humidity_max=60 WHERE mushroom_type_id=2',
+    ]) {
+      await db.exec(change);
+      await assert.rejects(assign, { code: 'INCOMPATIBLE_FLOOR_CONDITIONS' });
+      assert.equal((await db.query('SELECT status FROM cultivation_sessions WHERE session_id=1')).rows[0].status, 'READY_FOR_CULTIVATION');
+      assert.equal((await model.findAvailableTraysForAdmin(1)).length, 2);
+    }
+    await db.exec('UPDATE mushroom_conditions SET humidity_min=78, humidity_max=88 WHERE mushroom_type_id=2');
+    assert.equal((await assign()).assigned_trays_count, 2);
+  } finally { await db.close(); }
 });
 
 test('WF-03 rejects invalid positions atomically', async () => {
