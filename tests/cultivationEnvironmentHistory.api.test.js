@@ -25,7 +25,7 @@ test('environment-history APIs return summarized records with role and ownership
       INSERT INTO order_items (order_id, mushroom_type_id, unit_price, total_price)
         VALUES (1, 1, 10, 10), (2, 1, 10, 10);
       INSERT INTO cultivation_rooms (room_code, room_name) VALUES ('API', 'API Room');
-      INSERT INTO iot_masters (master_identifier) VALUES ('api-master');
+      INSERT INTO iot_masters (master_identifier, cultivation_room_id) VALUES ('api-master', 1);
       INSERT INTO cultivation_floors
         (room_id, floor_number, floor_name, master_id, node_address, misting_ssr_channel)
         VALUES (1, 1, 'API Floor', 1, 1, 1);
@@ -95,13 +95,31 @@ test('environment-history APIs return summarized records with role and ownership
 
     const customerFloor = await request('/floors/1', 3);
     assert.equal(customerFloor.status, 200);
-    assert.deepEqual(customerFloor.body.data.map((record) => record.session_id), [1]);
+    assert.deepEqual(customerFloor.body.data.map((record) => record.session_id), [1, 1, 1]);
     const staffFloor = await request('/floors/1?page=1&pageSize=1', 1);
     assert.equal(staffFloor.status, 200);
-    assert.equal(staffFloor.body.pagination.total, 2);
+    assert.equal(staffFloor.body.pagination.total, 4);
     assert.equal(staffFloor.body.data.length, 1);
     assert.equal((await request('/sessions/1?from=bad', 3)).status, 400);
     assert.ok(queries.every((sql) => !sql.includes('iot_sensor_readings')));
+
+    await db.exec(`
+      UPDATE cultivation_sessions SET status = 'COMPLETED', end_at = '2026-01-01T10:30:00Z' WHERE session_id = 1;
+      INSERT INTO cultivation_trays (room_id, floor_id, tray_code) VALUES (1, 1, 'REPORT-TRAY');
+      INSERT INTO cultivation_session_trays (session_id, tray_id, assigned_at, status)
+        VALUES (1, 1, '2026-01-01T09:59:00Z', 'RELEASED');
+      INSERT INTO iot_sensor_readings (master_id, node_address, sensor_address, received_at, is_valid, temperature, humidity)
+        VALUES (1, 1, 1, '2026-01-01T09:58:00Z', true, 35, 95),
+               (1, 1, 1, '2026-01-01T10:01:00Z', true, 35, 95),
+               (1, 1, 1, '2026-01-01T10:21:00Z', true, 23, 80),
+               (1, 1, 1, '2026-01-01T10:30:00Z', true, 35, 95);
+    `);
+    const report = await request('/sessions/1/report', 3);
+    assert.equal(report.status, 200);
+    assert.deepEqual(report.body.data.points.map(p => [p.temperature_avg, p.humidity_avg]), [
+      [25, 82], [27, 84], [23, 80],
+    ]);
+    assert.equal((await request('/sessions/1/report', 4)).status, 404);
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     if (previousDb) require.cache[dbPath] = previousDb;
