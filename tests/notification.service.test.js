@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 function loadService({
   recipient = { session_id: 4, user_id: 8, role_id: 3, status: 'CULTIVATING', user_status: 'ACTIVE' },
   notification = { notification_id: 10 },
+  inbox = [],
 } = {}) {
   const modelPath = require.resolve('../src/models/notification.model');
   const realtimePath = require.resolve('../src/services/notificationRealtime.service');
@@ -26,11 +27,11 @@ function loadService({
       },
       findAllByUserId: async (...args) => {
         calls.push({ method: 'findAllByUserId', args });
-        return { notifications: [], total: 3, unreadCount: 5 };
+        return { notifications: inbox, total: 3, unreadCount: 5 };
       },
       markAsReadById: async (...args) => {
         calls.push({ method: 'markAsReadById', args });
-        return { notification_id: 5, is_read: true };
+        return { ...(inbox[0] ?? { notification_id: 5 }), is_read: true };
       },
       markAllAsReadByUserId: async (...args) => {
         calls.push({ method: 'markAllAsReadByUserId', args });
@@ -46,6 +47,16 @@ function loadService({
 
   return { service: require('../src/services/notification.service'), calls, events };
 }
+
+test('shows the saved treatment notification in Vietnamese in the inbox and after marking it read', async () => {
+  const notice = { notification_id: 5, notification_type: 'MUSHROOM_DISEASE', reference_type: 'CULTIVATION_ISSUE',
+    title: 'Treatment update submitted', message: 'Farm operator submitted a treatment update for issue 11.' };
+  const { service } = loadService({ inbox: [notice] });
+  const expected = { ...notice, title: 'Trang trại đã gửi kết quả xử lý',
+    message: 'Trang trại đã gửi kết quả xử lý sự cố #11 để chuyên gia đánh giá.' };
+  assert.deepEqual((await service.getNotifications(8)).notifications, [expected]);
+  assert.deepEqual(await service.markNotificationAsRead(8, 5), { ...expected, is_read: true });
+});
 
 test('validates and sends a cultivation session notification with the operator ID', async () => {
   const { service, calls, events } = loadService();

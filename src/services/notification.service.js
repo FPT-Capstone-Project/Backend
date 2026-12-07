@@ -85,6 +85,40 @@ async function sendCultivationSessionNotification(sessionId, payload = {}, creat
   return notification;
 }
 
+// Older consultation notifications stored the English templates in the database.
+const legacyConsultationText = new Map([
+  ['Treatment update submitted', ['Trang trại đã gửi kết quả xử lý',
+    /^Farm operator submitted a treatment update for issue (\d+)\.$/, 'Trang trại đã gửi kết quả xử lý sự cố #$1 để chuyên gia đánh giá.']],
+  ['Treatment approved', ['Chuyên gia đã duyệt kết quả xử lý',
+    /^Expert approved the treatment update; issue (\d+) remains under monitoring\.$/, 'Chuyên gia đã duyệt kết quả xử lý. Trang trại tiếp tục theo dõi sự cố #$1.']],
+  ['More treatment required', ['Chuyên gia yêu cầu xử lý bổ sung',
+    /^Expert requested additional treatment for issue (\d+)\.$/, 'Chuyên gia yêu cầu trang trại tiếp tục xử lý sự cố #$1.']],
+  ['Issue resolved', ['Sự cố đã được giải quyết',
+    /^Expert confirmed issue (\d+) is resolved\.$/, 'Chuyên gia đã xác nhận sự cố #$1 đã được giải quyết.']],
+  ['New mushroom diagnosis request', ['Yêu cầu chẩn đoán mới',
+    /^New expert consultation requested for issue (\d+)\.$/, 'Trang trại đã gửi yêu cầu tư vấn cho sự cố #$1.']],
+  ['New consultation message', ['Tin nhắn tư vấn mới', /^New photo attached$/, 'Đã gửi ảnh mới.']],
+  ['Expert accepted consultation', ['Chuyên gia đã tiếp nhận yêu cầu tư vấn']],
+  ['More information requested', ['Chuyên gia cần thêm thông tin']],
+  ['Expert diagnosis available', ['Chuyên gia đã gửi chẩn đoán',
+    /^Expert provided a diagnosis and treatment plan for issue "([\s\S]*)"\.$/, 'Chuyên gia đã gửi chẩn đoán và hướng xử lý cho sự cố “$1”.']],
+]);
+
+function localizeConsultationNotification(notification) {
+  if (notification.notification_type !== 'MUSHROOM_DISEASE' ||
+      !['EXPERT_CONSULTATION', 'CULTIVATION_ISSUE'].includes(notification.reference_type)) return notification;
+  const template = legacyConsultationText.get(notification.title);
+  if (!template) return notification;
+  const [title, pattern, translation] = template;
+  let message = notification.message;
+  if (message && pattern) message = message.replace(pattern, translation);
+  if (message && notification.title === 'Issue resolved') {
+    message = message.replace(/^Expert closed consultation (\d+) and resolved issue (\d+)\.$/,
+      'Chuyên gia đã kết thúc tư vấn #$1 và xác nhận sự cố #$2 đã được giải quyết.');
+  }
+  return { ...notification, title, message };
+}
+
 async function getNotifications(userId, query = {}) {
   const pagination = parsePagination(query);
   const result = await notificationModel.findAllByUserId({
@@ -102,7 +136,7 @@ async function getNotifications(userId, query = {}) {
       ? { ...n, device_incident: byId.get(Number(n.reference_id)) || null } : n);
   }
   return {
-    notifications: result.notifications,
+    notifications: result.notifications.map(localizeConsultationNotification),
     pagination: {
       page: pagination.page,
       pageSize: pagination.pageSize,
@@ -119,7 +153,7 @@ async function markNotificationAsRead(userId, notificationId) {
     parseId(notificationId, 'notificationId'),
   );
   if (!notification) throw new AppError('Notification not found', 404);
-  return notification;
+  return localizeConsultationNotification(notification);
 }
 
 async function markAllNotificationsAsRead(userId) {
