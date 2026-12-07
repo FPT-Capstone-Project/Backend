@@ -314,7 +314,7 @@ test('emits a safe session event after a persisted growth update', async () => {
     status: 'CULTIVATING',
     harvestStatus: 'NOT_READY',
     growthStage: 'PINNING',
-    progressPercent: 65,
+    progressPercent: 50,
     harvestReady: false,
     expectedHarvestDate: '2026-11-30',
   }]]);
@@ -440,8 +440,8 @@ test('uploads cultivation inspection images through the existing image relation'
 test('growth validates observations and maps public statuses to existing stages', async () => {
   const { service, calls } = loadService();
   for (const [growthStatus, progressPercent, currentStage] of [
-    ['FRUITING_INITIATION',55,'FRUITING_INITIATION'], ['PINNING',65,'PINNING'],
-    ['YOUNG_FRUITING',75,'YOUNG_FRUITING'], ['MATURATION',90,'MATURATION'],
+    ['FRUITING_INITIATION',35,'FRUITING_INITIATION'], ['PINNING',50,'PINNING'],
+    ['YOUNG_FRUITING',60,'YOUNG_FRUITING'], ['MATURATION',90,'MATURATION'],
   ]) {
     await service.updateGrowthForAdmin('7', { growthStatus, progressPercent, condition: 'NORMAL', notes: 'Observed' });
     assert.deepEqual(calls.at(-1), [7, { currentStage, progressPercent, expectedHarvestDate: undefined, condition: 'NORMAL', notes: 'Observed' }]);
