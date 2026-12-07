@@ -55,6 +55,7 @@ async function setupWorkflowDatabase() {
       reference_type TEXT,
       reference_id INTEGER
     );
+    CREATE TABLE shipments (shipment_id SERIAL PRIMARY KEY, order_id INTEGER, harvest_request_id INTEGER, status TEXT);
     CREATE TABLE harvests (session_id INTEGER);
     CREATE TABLE harvest_requests (
       harvest_request_id SERIAL PRIMARY KEY,
@@ -202,6 +203,20 @@ function loadModel(db) {
   require.cache[dbPath] = { exports: pool };
   return require('../src/models/spawnInspection.model');
 }
+
+test('customer cultivation status returns the shipment linked to its receiving request', async () => {
+  const db = await setupWorkflowDatabase();
+  try {
+    const model = loadModel(db);
+    await db.exec(`
+      INSERT INTO harvest_requests (session_id, harvest_method, status) VALUES (1, 'DELIVERY', 'COMPLETED');
+      INSERT INTO shipments (order_id, harvest_request_id, status) VALUES (1, 1, 'SHIPPED'), (1, 2, 'PENDING');
+    `);
+    const [session] = await model.findCustomerSessions(1, 2);
+    assert.equal(session.shipment_id, 1);
+    assert.equal(session.shipment_status, 'SHIPPED');
+  } finally { await db.close(); }
+});
 
 test('farm workflow qualifies spawn without assigning trays or activating cultivation', async () => {
   const db = await setupWorkflowDatabase();

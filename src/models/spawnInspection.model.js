@@ -595,7 +595,7 @@ async function findCustomerSessions(orderId, userId, isAdmin = false) {
             latest_progress.current_stage, latest_progress.progress_percent,
             latest_progress.updated_at AS progress_updated_at,
             hr.harvest_request_id, hr.harvest_method, hr.status AS harvest_request_status, hr.scheduled_at, hr.delivery_address,
-            hr.completed_at AS handover_completed_at,
+            hr.completed_at AS handover_completed_at, shipment.shipment_id, shipment.status AS shipment_status,
             EXISTS (SELECT 1 FROM harvests h WHERE h.session_id = s.session_id) AS has_harvest,
             COALESCE((
               SELECT json_agg(json_build_object(
@@ -632,6 +632,11 @@ async function findCustomerSessions(orderId, userId, isAdmin = false) {
        LIMIT 1
      )
      LEFT JOIN harvest_requests hr ON hr.session_id = s.session_id AND hr.status <> 'CANCELLED'
+     LEFT JOIN LATERAL (
+       SELECT sh.shipment_id, sh.status FROM shipments sh
+       WHERE sh.order_id = o.order_id AND sh.harvest_request_id = hr.harvest_request_id
+       ORDER BY sh.shipment_id DESC LIMIT 1
+     ) shipment ON TRUE
      WHERE o.order_id = $1 ${ownerFilter}
      ORDER BY s.session_id`,
     values,

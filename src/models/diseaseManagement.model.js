@@ -463,14 +463,14 @@ async function createConsultation(issueId, question, createdBy) {
       `INSERT INTO notifications (
          user_id, notification_type, title, message, created_by, reference_type, reference_id
        )
-       SELECT u.user_id, 'MUSHROOM_DISEASE', 'New mushroom diagnosis request',
+       SELECT u.user_id, 'MUSHROOM_DISEASE', 'Yêu cầu chẩn đoán mới',
               $1, $2, 'EXPERT_CONSULTATION', $3
        FROM users u
        INNER JOIN roles r ON r.role_id = u.role_id
        WHERE u.status = 'ACTIVE'
          AND (u.role_id = 1 OR lower(regexp_replace(r.role_name, '[ _-]', '', 'g')) LIKE '%expert%')
          AND u.user_id <> $2`,
-      [`New expert consultation requested for issue ${issueId}.`, createdBy, result.rows[0].consultation_id],
+      [`Trang trại đã gửi yêu cầu tư vấn cho sự cố #${issueId}.`, createdBy, result.rows[0].consultation_id],
     );
     await client.query('COMMIT');
     publishCustomerConsultation(issue.customer_id, issue.session_id);
@@ -537,12 +537,12 @@ async function createConsultationMessage(consultationId, message, senderId, opti
     const saved = await appendConversationMessage(client, consultation, message, senderId, options.mediaUrl);
     await client.query(
       `INSERT INTO notifications (user_id, notification_type, title, message, created_by, reference_type, reference_id)
-       SELECT u.user_id, 'MUSHROOM_DISEASE', 'New consultation message', $1, $2, $5, $3
+       SELECT u.user_id, 'MUSHROOM_DISEASE', 'Tin nhắn tư vấn mới', $1, $2, $5, $3
        FROM users u JOIN roles r ON r.role_id = u.role_id
        WHERE u.status = 'ACTIVE' AND u.user_id <> $2 AND (
          u.user_id = $4 OR ($4::integer IS NULL AND (u.role_id = 1 OR lower(regexp_replace(r.role_name, '[ _-]', '', 'g')) LIKE '%expert%'))
        )`,
-      [message || 'New photo attached', senderId,
+      [message || 'Đã gửi ảnh mới.', senderId,
         options.isExpert ? consultation.issue_id : consultationId,
         options.isExpert ? consultation.reported_by : consultation.expert_id,
         options.isExpert ? 'CULTIVATION_ISSUE' : 'EXPERT_CONSULTATION']);
@@ -671,7 +671,7 @@ async function assignConsultation(consultationId, expertId) {
          reference_type, reference_id
        )
        SELECT ci.reported_by, 'MUSHROOM_DISEASE',
-              'Expert accepted consultation',
+              'Chuyên gia đã tiếp nhận yêu cầu tư vấn',
               'Chuyên gia đã nhận yêu cầu tư vấn và đang xem xét.',
               $2, 'CULTIVATION_ISSUE', ci.issue_id
        FROM cultivation_issues ci
@@ -743,11 +743,11 @@ async function respondToConsultation(consultationId, response, actorId) {
       ],
     );
     const notificationTitle = response.needsMoreInfo
-      ? 'More information requested'
-      : 'Expert diagnosis available';
+      ? 'Chuyên gia cần thêm thông tin'
+      : 'Chuyên gia đã gửi chẩn đoán';
     const notificationMessage = response.needsMoreInfo
       ? response.diagnosis
-      : `Expert provided a diagnosis and treatment plan for issue "${consultation.title}".`;
+      : `Chuyên gia đã gửi chẩn đoán và hướng xử lý cho sự cố “${consultation.title}”.`;
     await client.query(
       `INSERT INTO notifications (
          user_id, notification_type, title, message, created_by, reference_type, reference_id
@@ -815,7 +815,7 @@ async function createTreatment(consultationId, data, performedBy) {
       `INSERT INTO notifications (
          user_id, notification_type, title, message, created_by, reference_type, reference_id
        )
-       SELECT u.user_id, 'MUSHROOM_DISEASE', 'Treatment update submitted',
+       SELECT u.user_id, 'MUSHROOM_DISEASE', 'Trang trại đã gửi kết quả xử lý',
               $1, $2, 'CULTIVATION_ISSUE', $3
        FROM users u
        INNER JOIN roles r ON r.role_id = u.role_id
@@ -823,7 +823,7 @@ async function createTreatment(consultationId, data, performedBy) {
          AND (u.role_id = 1 OR lower(regexp_replace(r.role_name, '[ _-]', '', 'g')) LIKE '%expert%')
          AND u.user_id <> $2`,
       [
-        `Farm operator submitted a treatment update for issue ${consultation.issue_id}.`,
+        `Trang trại đã gửi kết quả xử lý sự cố #${consultation.issue_id} để chuyên gia đánh giá.`,
         performedBy,
         consultation.issue_id,
       ],
@@ -963,10 +963,10 @@ async function reviewTreatment(treatmentLogId, review, reviewerId) {
        VALUES ($1, 'MUSHROOM_DISEASE', $2, $3, $4, 'CULTIVATION_ISSUE', $5)`,
       [
         treatment.reported_by,
-        approved ? 'Treatment approved' : 'More treatment required',
+        approved ? 'Chuyên gia đã duyệt kết quả xử lý' : 'Chuyên gia yêu cầu xử lý bổ sung',
         approved
-          ? `Expert approved the treatment update; issue ${treatment.issue_id} remains under monitoring.`
-          : `Expert requested additional treatment for issue ${treatment.issue_id}.`,
+          ? `Chuyên gia đã duyệt kết quả xử lý. Trang trại tiếp tục theo dõi sự cố #${treatment.issue_id}.`
+          : `Chuyên gia yêu cầu trang trại tiếp tục xử lý sự cố #${treatment.issue_id}.`,
         reviewerId,
         treatment.issue_id,
       ],
@@ -1047,10 +1047,10 @@ async function closeConsultation(consultationId, expertId, data) {
       `INSERT INTO notifications (
          user_id, notification_type, title, message, created_by, reference_type, reference_id
        )
-       VALUES ($1, 'MUSHROOM_DISEASE', 'Issue resolved', $2, $3, 'CULTIVATION_ISSUE', $4)`,
+       VALUES ($1, 'MUSHROOM_DISEASE', 'Sự cố đã được giải quyết', $2, $3, 'CULTIVATION_ISSUE', $4)`,
       [
         consultation.reported_by,
-        `Expert closed consultation ${consultationId} and resolved issue ${consultation.issue_id}.`,
+        `Chuyên gia đã kết thúc tư vấn #${consultationId} và xác nhận sự cố #${consultation.issue_id} đã được giải quyết.`,
         expertId,
         consultation.issue_id,
       ],
@@ -1158,10 +1158,10 @@ async function resolveIssue(issueId, reviewerId, comment) {
       `INSERT INTO notifications (
          user_id, notification_type, title, message, created_by, reference_type, reference_id
        )
-       VALUES ($1, 'MUSHROOM_DISEASE', 'Issue resolved', $2, $3, 'CULTIVATION_ISSUE', $4)`,
+       VALUES ($1, 'MUSHROOM_DISEASE', 'Sự cố đã được giải quyết', $2, $3, 'CULTIVATION_ISSUE', $4)`,
       [
         issue.reported_by,
-        `Expert confirmed issue ${issueId} is resolved.`,
+        `Chuyên gia đã xác nhận sự cố #${issueId} đã được giải quyết.`,
         reviewerId,
         issueId,
       ],

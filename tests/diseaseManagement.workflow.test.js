@@ -546,7 +546,7 @@ test('WF-06 preserves two-way chat and photos until explicit resolution', async 
     await service.addConsultationMessage(expert, id, { message: 'Keep monitoring' });
     await service.addConsultationMessage(expert, id, { message: 'Send another update tomorrow' });
     const chatNotification = await db.query(
-      "SELECT reference_type, reference_id FROM notifications WHERE user_id = 2 AND title = 'New consultation message' ORDER BY notification_id DESC LIMIT 1",
+      "SELECT reference_type, reference_id FROM notifications WHERE user_id = 2 AND title = 'Tin nhắn tư vấn mới' ORDER BY notification_id DESC LIMIT 1",
     );
     assert.equal(chatNotification.rows[0].reference_type, 'CULTIVATION_ISSUE');
     assert.equal(Number(chatNotification.rows[0].reference_id), Number(issue.issue_id));
@@ -596,6 +596,13 @@ test('WF-06 allows an expert to close a case directly when no treatment is neede
     assert.equal(closed.issue_status, 'RESOLVED');
     assert.equal(closed.completion_review.review_result, 'RESOLVED');
     assert.ok(closed.issue_resolved_at);
+    const notice = await db.query(
+      'SELECT title, message FROM notifications WHERE user_id = 2 ORDER BY notification_id DESC LIMIT 1',
+    );
+    assert.deepEqual(notice.rows[0], {
+      title: 'Sự cố đã được giải quyết',
+      message: `Chuyên gia đã kết thúc tư vấn #${consultation.consultation_id} và xác nhận sự cố #${issue.issue_id} đã được giải quyết.`,
+    });
     const resolvedIssue = await service.getIssue(user(2, 2), issue.issue_id);
     assert.equal(resolvedIssue.status, 'RESOLVED');
     assert.equal(resolvedIssue.resolved_by, 4);
