@@ -244,13 +244,15 @@ test('WF-03 checks shared growing conditions before assigning a different specie
       'INSERT INTO mushroom_conditions VALUES (2, NULL, NULL, 78, 88)',
       'UPDATE mushroom_conditions SET temperature_min=40, temperature_max=45 WHERE mushroom_type_id=2',
       'UPDATE mushroom_conditions SET temperature_min=22, temperature_max=27, humidity_min=45, humidity_max=60 WHERE mushroom_type_id=2',
+      'UPDATE mushroom_conditions SET humidity_min=85, humidity_max=95 WHERE mushroom_type_id=2',
+      'UPDATE mushroom_conditions SET humidity_min=78, humidity_max=88, temperature_min=25, temperature_max=30 WHERE mushroom_type_id=2',
     ]) {
       await db.exec(change);
       await assert.rejects(assign, { code: 'INCOMPATIBLE_FLOOR_CONDITIONS' });
       assert.equal((await db.query('SELECT status FROM cultivation_sessions WHERE session_id=1')).rows[0].status, 'READY_FOR_CULTIVATION');
       assert.equal((await model.findAvailableTraysForAdmin(1)).length, 2);
     }
-    await db.exec('UPDATE mushroom_conditions SET humidity_min=78, humidity_max=88 WHERE mushroom_type_id=2');
+    await db.exec('UPDATE mushroom_conditions SET temperature_min=22, temperature_max=27 WHERE mushroom_type_id=2');
     assert.equal((await assign()).assigned_trays_count, 2);
   } finally { await db.close(); }
 });
