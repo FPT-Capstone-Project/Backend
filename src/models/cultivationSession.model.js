@@ -454,7 +454,8 @@ async function assignTraysForAdmin(sessionId, data) {
       [floorId, session.mushroom_type_id],
     );
     if (profiles.some(profile => Number(profile.mushroom_type_id) !== Number(session.mushroom_type_id))) {
-      const { issues } = summarizeGrowingConditions(profiles);
+      // Compare the actual crop ranges shown in the floor configuration before committing trays.
+      const { issues } = summarizeGrowingConditions(profiles, 0);
       if (issues.length) {
         throw new AppError(
           `${issues.join('. ')}. Vui lòng chọn tầng khác để xếp khay.`,
