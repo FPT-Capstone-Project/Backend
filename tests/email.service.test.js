@@ -121,7 +121,7 @@ test('renders both SmartMush transactional messages with escaped data and the co
   const harvest = calls[1].message;
   assert.equal(harvest.subject, 'SmartMush - Phiên trồng đã sẵn sàng thu hoạch');
   assert.match(harvest.html, /Xin chào &lt;Customer&gt;,/);
-  assert.match(harvest.text, /PICKUP: Bạn đến trang trại để nhận nấm\.\n\nDELIVERY: Trang trại giao nấm đến địa chỉ của bạn\./);
+  assert.match(harvest.text, /Nhận tại trang trại: Bạn đến trang trại để nhận nấm\.\n\nGiao tận nơi: Trang trại giao nấm đến địa chỉ của bạn\./);
   assert.doesNotMatch(harvest.text, /ORD-18|Nhiệt độ|Thông tin phiên/);
 });
 
