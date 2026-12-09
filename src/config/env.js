@@ -51,6 +51,10 @@ const env = {
   ),
   payosWebhookUrl: process.env.PAYOS_WEBHOOK_URL || '',
 
+  ghnBaseUrl: process.env.GHN_BASE_URL || '',
+  ghnToken: process.env.GHN_TOKEN || '',
+  ghnShopId: process.env.GHN_SHOP_ID || '',
+  ghnWebhookSecret: process.env.GHN_WEBHOOK_SECRET || '',
 };
 
 if (env.nodeEnv === 'production' && env.jwtSecret === 'change-this-development-secret') {

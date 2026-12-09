@@ -35,10 +35,31 @@ async function updateDetails(req, res) {
 }
 
 async function confirmReceived(req, res) {
-  const { shipping_fee, carrier, tracking_code, ...shipment } = await shipmentService.confirmReceived(
+  const shipment = await shipmentService.confirmReceived(
     req.params.id, req.user, req.body?.deliveryVerified,
   );
-  res.json({ message: 'Shipment receipt confirmed successfully', data: shipment });
+  const fields = [
+    'shipment_id', 'order_id', 'address', 'recipient_name', 'recipient_phone', 'status',
+    'harvest_request_id', 'shipped_at', 'delivered_at', 'delivery_result', 'confirmed_by',
+    'confirmed_by_role_id', 'confirmed_at',
+  ];
+  const data = Object.fromEntries(fields.filter((field) => Object.hasOwn(shipment, field))
+    .map((field) => [field, shipment[field]]));
+  res.json({ message: 'Shipment receipt confirmed successfully', data });
 }
 
-module.exports = { create, adminList, orderList, updateStatus, updateDetails, confirmReceived };
+async function quoteGhn(req, res) {
+  res.json({ data: await shipmentService.quoteGhnShipment(req.params.id, req.body) });
+}
+
+async function approveGhn(req, res) {
+  res.json({ data: await shipmentService.approveGhnQuote(req.params.id, req.body, req.user) });
+}
+
+async function createGhn(req, res) {
+  const { status, data } = await shipmentService.createGhnOrder(req.params.id, req.body, req.user);
+  res.status(status).json({ data });
+}
+
+module.exports = { create, adminList, orderList, updateStatus, updateDetails, confirmReceived,
+  quoteGhn, approveGhn, createGhn };

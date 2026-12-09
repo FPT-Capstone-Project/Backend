@@ -24,6 +24,7 @@ rootRouter.use('/cultivation-rooms', cultivationRoomRoutes);
 rootRouter.use('/cultivation-trays', cultivationTrayRoutes);
 rootRouter.use('/orders', orderRoutes);
 rootRouter.use('/shipments', require('./shipment.routes'));
+rootRouter.use('/webhooks', require('./webhook.routes'));
 rootRouter.use('/complaints', require('./complaint.routes'));
 rootRouter.use('/analytics', require('./analytics.routes'));
 rootRouter.use('/harvests', require('./harvest.routes'));

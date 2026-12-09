@@ -1,6 +1,10 @@
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
 
+function hasOpenGhnOrder(shipment) {
+  return ['CREATING', 'CREATE_UNKNOWN', 'CREATED', 'CANCELLING', 'CANCEL_UNKNOWN'].includes(shipment.ghn_order_state);
+}
+
 async function create(shipmentData) {
   const client = await pool.connect();
   try {
@@ -111,7 +115,7 @@ function validateHarvestRecipient(request) {
 async function createForHarvest(client, request) {
   await client.query('SELECT 1 FROM orders WHERE order_id = $1 FOR UPDATE', [request.order_id]);
   const existing = await client.query(
-    `SELECT shipment_id, status, address FROM shipments
+    `SELECT * FROM shipments
      WHERE order_id = $1 AND status NOT IN ('CANCELLED', 'RETURNED')
      ORDER BY shipment_id FOR UPDATE`,
     [request.order_id],
@@ -125,6 +129,7 @@ async function createForHarvest(client, request) {
   if (!address) throw new AppError('Delivery address is required', 400);
 
   if (legacy) {
+    if (hasOpenGhnOrder(legacy)) throw new AppError('Resolve the GHN order before changing fulfillment', 409);
     if (legacy.status !== 'PENDING' && legacy.address !== address) {
       throw new AppError('Existing shipment has already shipped to a different address', 409);
     }
@@ -147,14 +152,15 @@ async function createForHarvest(client, request) {
 async function changeHarvestShipment(client, request, method, completed, actor) {
   await client.query('SELECT 1 FROM orders WHERE order_id = $1 FOR UPDATE', [request.order_id]);
   const { rows } = await client.query(
-    `SELECT shipment_id, status, shipped_at, delivered_at, confirmed_at, delivery_result
+    `SELECT *
      FROM shipments WHERE order_id = $1
        AND (harvest_request_id = $2 OR harvest_request_id IS NULL)
      ORDER BY shipment_id FOR UPDATE`,
     [request.order_id, request.harvest_request_id],
   );
   if (rows.some((shipment) => !['PENDING', 'CANCELLED'].includes(shipment.status)
-    || shipment.shipped_at || shipment.delivered_at || shipment.confirmed_at || shipment.delivery_result)) {
+    || shipment.shipped_at || shipment.delivered_at || shipment.confirmed_at || shipment.delivery_result
+    || hasOpenGhnOrder(shipment))) {
     throw new AppError('Fulfillment method cannot change after shipment handoff or delivery outcome', 409);
   }
 
@@ -236,6 +242,9 @@ async function updateStatus(shipmentId, status, actor) {
     );
     const shipment = current.rows[0];
     if (!shipment) throw new AppError('Shipment not found', 404);
+    if (shipment.status !== status && hasOpenGhnOrder(shipment)) {
+      throw new AppError('GHN manages the status of this shipment', 409);
+    }
     if (shipment.cultivation && ['SHIPPED', 'IN_TRANSIT'].includes(status)) {
       throw new AppError('Submit shipping details to dispatch a harvest shipment', 409);
     }
@@ -283,7 +292,7 @@ async function confirmReceived(shipmentId, actor, deliveryVerified) {
   try {
     await client.query('BEGIN');
     const current = await client.query(
-      `SELECT sh.status, hr.harvest_method, h.status AS harvest_status
+      `SELECT sh.*, hr.harvest_method, h.status AS harvest_status
        FROM shipments sh
        JOIN orders o ON o.order_id = sh.order_id
        LEFT JOIN cultivation_sessions s ON s.order_id = sh.order_id
@@ -299,7 +308,19 @@ async function confirmReceived(shipmentId, actor, deliveryVerified) {
     if (shipment.harvest_method !== 'DELIVERY' || shipment.harvest_status !== 'COMPLETED') {
       throw new AppError('Shipment must be linked to a completed delivery harvest', 409);
     }
-    if (shipment.status !== 'SHIPPED') {
+    if (shipment.ghn_order_code) {
+      const eligible = ['PENDING', 'SHIPPED', 'IN_TRANSIT'].includes(shipment.status)
+        && shipment.ghn_raw_status === 'delivered' && shipment.ghn_delivery_reported_at;
+      const evidence = eligible && await client.query(
+        `SELECT 1 FROM shipment_events e JOIN shipments sh USING (shipment_id)
+         WHERE sh.shipment_id = $1 AND e.ghn_order_code = sh.ghn_order_code
+           AND e.occurred_at = sh.ghn_delivery_reported_at
+           AND e.event_type IN ('GHN_WEBHOOK_CREATE', 'GHN_WEBHOOK_SWITCH_STATUS', 'GHN_ORDER_LINKED')
+           AND e.ghn_raw_status = 'delivered' AND e.payload->>'outcome' = 'applied'`,
+        [shipmentId],
+      );
+      if (!evidence || !evidence.rows.length) throw new AppError('GHN delivery must be reported before confirming receipt', 409);
+    } else if (shipment.status !== 'SHIPPED' || hasOpenGhnOrder(shipment)) {
       throw new AppError('Only shipped harvest shipments can be confirmed', 409);
     }
     const result = await setStatus(client, shipmentId, 'DELIVERED', actor);
@@ -318,7 +339,7 @@ async function updateDetails(shipmentId, normalizeDetails, actor) {
   try {
     await client.query('BEGIN');
     const currentResult = await client.query(
-      `SELECT sh.status, sh.delivered_at, s.session_id,
+      `SELECT sh.*, s.session_id,
               hr.harvest_method
        FROM shipments sh
        LEFT JOIN cultivation_sessions s ON s.order_id = sh.order_id
@@ -330,6 +351,7 @@ async function updateDetails(shipmentId, normalizeDetails, actor) {
     );
     const current = currentResult.rows[0];
     if (!current) throw new AppError('Shipment not found', 404);
+    if (hasOpenGhnOrder(current)) throw new AppError('Resolve the GHN order before changing shipping details', 409);
 
     const cultivation = current.session_id !== null;
     if (cultivation) {
@@ -411,7 +433,180 @@ async function updateDetails(shipmentId, normalizeDetails, actor) {
   }
 }
 
+async function claimGhnEvent(client, event, shipment, eventType, eventKey) {
+  const { rows } = await client.query(
+    `INSERT INTO shipment_events (
+       shipment_id, revision, event_type, event_key, ghn_order_code, ghn_create_reference,
+       ghn_raw_status, occurred_at, processed_at, payload
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP, '{}'::jsonb)
+     ON CONFLICT (event_key) DO UPDATE
+     SET shipment_id = EXCLUDED.shipment_id, revision = EXCLUDED.revision,
+         ghn_create_reference = EXCLUDED.ghn_create_reference, ghn_raw_status = EXCLUDED.ghn_raw_status,
+         processed_at = EXCLUDED.processed_at
+     WHERE shipment_events.shipment_id IS NULL AND EXCLUDED.shipment_id IS NOT NULL
+     RETURNING event_id`,
+    [shipment?.shipment_id ?? null, shipment?.revision ?? null, eventType, eventKey,
+      event.orderCode, shipment?.ghn_create_reference ?? null, event.status, event.occurredAt],
+  );
+  return rows[0]?.event_id;
+}
+
+async function linkGhnOrder(client, shipment, event, creation = {}) {
+  const eventId = await claimGhnEvent(client, event, shipment, 'GHN_ORDER_LINKED', 'ghn:linked:' + event.orderCode);
+  if (!eventId) throw new AppError('GHN order is already linked', 409, 'GHN_LINK_CONFLICT');
+  await client.query(
+    `UPDATE shipments SET ghn_order_code = $2::text, ghn_order_state = 'CREATED', carrier = 'GHN', tracking_code = $2::text,
+       shipping_details = jsonb_set(COALESCE(shipping_details, '{}'::jsonb), '{ghn_create}',
+         COALESCE(shipping_details->'ghn_create', '{}'::jsonb) || $3::jsonb)
+     WHERE shipment_id = $1`,
+    [shipment.shipment_id, event.orderCode, { ...creation, linked_at: new Date().toISOString() }],
+  );
+  return eventId;
+}
+
+async function applyGhnStatus(client, shipment, event, update) {
+  if (['reference_mismatch', 'superseded_by_order_info'].includes(update.outcome)) return;
+  const { rows: [updated] } = await client.query(
+    `UPDATE shipments SET
+       ghn_raw_status = $2, ghn_status_at = $3,
+       ghn_delivery_reported_at = CASE WHEN $4::boolean
+         THEN $3::timestamptz ELSE ghn_delivery_reported_at END,
+       status = COALESCE($5, status),
+       ghn_order_state = COALESCE($6, ghn_order_state),
+       shipping_details = jsonb_set(COALESCE(shipping_details, '{}'::jsonb), '{ghn_webhook_status}', $7::jsonb),
+       shipped_at = CASE WHEN $5 IN ('SHIPPED', 'IN_TRANSIT')
+         THEN COALESCE(shipped_at, $3::timestamptz) ELSE shipped_at END
+     WHERE shipment_id = $1 RETURNING shipment_id, order_id, status`,
+    [shipment.shipment_id, event.status, event.occurredAt, !!update.reportedDelivery,
+      update.status ?? null, update.orderState ?? null,
+      { order_code: event.orderCode, occurred_at: event.occurredAt }],
+  );
+  if (updated.status !== shipment.status) await notifyShipmentStatus(client, updated);
+}
+
+async function processLockedGhnEvent(client, event, { scope, verifyLink, assessStatus }) {
+  const columns = `shipment_id, order_id, revision, approval_status, approval_revision, status, shipped_at,
+    ghn_order_code, ghn_order_state, ghn_create_reference, shipping_details,
+    ghn_status_at >= $2::timestamptz AS stale_status`;
+  let { rows: [shipment] } = await client.query(
+    `SELECT ${columns} FROM shipments WHERE ghn_order_code = $1 FOR UPDATE`,
+    [event.orderCode, event.occurredAt],
+  );
+  const { rows: [previousLink] } = !shipment && event.reference
+    ? await client.query(
+      `SELECT shipment_id FROM shipment_events
+       WHERE event_type = 'GHN_ORDER_LINKED' AND ghn_order_code = $1`,
+      [event.orderCode],
+    )
+    : { rows: [] };
+
+  let link = false;
+  if (!shipment && !previousLink && event.reference) {
+    ({ rows: [shipment] } = await client.query(
+      `SELECT ${columns} FROM shipments WHERE ghn_create_reference = $1 FOR UPDATE`,
+      [event.reference, event.occurredAt],
+    ));
+    link = !!shipment && !shipment.ghn_order_code && shipment.status === 'PENDING'
+      && ['CREATING', 'CREATE_UNKNOWN'].includes(shipment.ghn_order_state)
+      && (event.type === 'create' || !!shipment.shipping_details?.ghn_create?.scope)
+      && shipment.approval_status === 'APPROVED' && shipment.approval_revision === shipment.revision;
+    if (shipment && !link && shipment.ghn_order_code !== event.orderCode) shipment = null;
+  }
+
+  const shipmentScope = shipment?.shipping_details?.ghn_create?.scope;
+  if (shipmentScope && shipmentScope !== scope) {
+    throw new AppError('GHN callback belongs to a different environment or shop', 403);
+  }
+  const eventId = await claimGhnEvent(
+    client, event, shipment, 'GHN_WEBHOOK_' + event.type.toUpperCase(), 'ghn:webhook:' + event.key,
+  );
+  if (!eventId) return 'duplicate';
+
+  let outcome = 'applied';
+  let creation;
+  if (!shipment) outcome = 'unmatched_order';
+  else if (event.reference && event.reference !== shipment.ghn_create_reference) outcome = 'reference_mismatch';
+  else if (['CANCELLED', 'RETURNED'].includes(shipment.status)
+    || shipment.ghn_order_state === 'CANCELLED') outcome = 'closed_shipment';
+  else if (link) {
+    creation = await verifyLink(shipment);
+    if (!creation) outcome = 'create_reconciliation_mismatch';
+  }
+
+  if (outcome === 'applied' && link) {
+    await linkGhnOrder(client, shipment, event, creation);
+  }
+
+  if (outcome === 'applied' && ['create', 'switch_status'].includes(event.type)) {
+    const statusEvent = shipment.shipping_details?.ghn_webhook_status;
+    // PostgreSQL rounds to microseconds. Keep the original precision for status ordering per order.
+    const stale = statusEvent
+      ? statusEvent.order_code === event.orderCode && statusEvent.occurred_at >= event.occurredAt
+      : shipment.stale_status;
+    if (shipment.status === 'DELIVERED') {
+      outcome = 'closed_shipment';
+    } else if (stale) {
+      outcome = 'stale';
+    } else {
+      const update = await assessStatus(shipment, event);
+      outcome = update.outcome || outcome;
+      await applyGhnStatus(client, shipment, event, update);
+    }
+  }
+
+  if (outcome === 'applied' && Object.keys(event.details).length) {
+    const previous = shipment.shipping_details?.ghn_webhook;
+    const snapshot = previous?.order_code === event.orderCode ? previous : { order_code: event.orderCode };
+    if (snapshot[event.type]?.occurred_at >= event.occurredAt) {
+      outcome = 'stale';
+    } else {
+      snapshot[event.type] = { ...event.details, occurred_at: event.occurredAt };
+      await client.query(
+        `UPDATE shipments
+         SET shipping_details = jsonb_set(COALESCE(shipping_details, '{}'::jsonb), '{ghn_webhook}', $2::jsonb)
+         WHERE shipment_id = $1`,
+        [shipment.shipment_id, snapshot],
+      );
+    }
+  }
+
+  await client.query('UPDATE shipment_events SET payload = $2::jsonb WHERE event_id = $1',
+    [eventId, { ...event.details, outcome }]);
+  return outcome;
+}
+
+async function withGhnTransaction(operation) {
+  const client = await pool.connect();
+  let discardClient = false;
+  try {
+    await client.query('BEGIN');
+    await client.query("SET LOCAL lock_timeout = '2s'");
+    await client.query("SET LOCAL statement_timeout = '3s'");
+    const outcome = await operation(client);
+    await client.query('COMMIT');
+    return outcome;
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      discardClient = true;
+    }
+    throw error;
+  } finally {
+    client.release(discardClient);
+  }
+}
+
+function applyGhnWebhook(event, reconciliation) {
+  return withGhnTransaction((client) => processLockedGhnEvent(client, event, reconciliation));
+}
+
 module.exports = {
+  applyGhnWebhook,
+  applyGhnStatus,
+  linkGhnOrder,
+  withGhnTransaction,
+  hasOpenGhnOrder,
   create,
   findAllForAdmin,
   findAllForOrder,
