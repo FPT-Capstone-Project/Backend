@@ -2,7 +2,6 @@ const cultivationSessionModel = require('../models/cultivationSession.model');
 const cloudinaryService = require('./cloudinary.service');
 const cultivationRealtime = require('./cultivationRealtime.service');
 const AppError = require('../utils/app-error');
-const { getProgressPercentForStage } = require('../utils/cultivation-progress-percent');
 
 const SESSION_STATUSES = [
   'PENDING',
@@ -277,7 +276,6 @@ async function assignTraysForAdmin(sessionId, payload = {}) {
 
 async function updateGrowthForAdmin(sessionId, payload = {}) {
   const currentStage = parseGrowthStage(payload.growthStatus ?? payload.growth_status, 'growthStatus');
-  const progressPercent = getProgressPercentForStage(currentStage);
   const expectedHarvestDate = payload.expectedHarvestDate ?? payload.expected_harvest_date;
   if (expectedHarvestDate !== undefined) {
     if (typeof expectedHarvestDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(expectedHarvestDate)
@@ -289,7 +287,6 @@ async function updateGrowthForAdmin(sessionId, payload = {}) {
   const id = parseId(sessionId, 'sessionId');
   const result = await cultivationSessionModel.updateGrowthForAdmin(id, {
     currentStage,
-    progressPercent,
     expectedHarvestDate,
     condition: parseText(payload.condition, 'condition', { required: true, maxLength: 500 }),
     notes: parseText(payload.notes, 'notes'),

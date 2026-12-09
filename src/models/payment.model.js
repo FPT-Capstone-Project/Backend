@@ -1,5 +1,6 @@
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
+const { getConfiguredProgressPercentForStage } = require('../utils/cultivation-progress-percent');
 const { enqueuePaymentPaid } = require('./emailOutbox.model');
 const {
   assertCultivationCapacity,
@@ -486,8 +487,12 @@ async function fulfillCultivationPlan(client, orderId, plan) {
        session_id, current_stage, progress_percent, start_date,
        expected_harvest_date, description
      )
-     VALUES ($1, 'SPAWN_PENDING', 0, CURRENT_DATE, $2::date, 'Spawn allocated after payment; awaiting farm acceptance')`,
-    [session.session_id, session.harvest_date],
+     VALUES ($1, 'SPAWN_PENDING', $3, CURRENT_DATE, $2::date, 'Spawn allocated after payment; awaiting farm acceptance')`,
+    [
+      session.session_id,
+      session.harvest_date,
+      await getConfiguredProgressPercentForStage(client, session.mushroom_type_id, 'SPAWN_PENDING'),
+    ],
   );
   await client.query(
     `INSERT INTO notifications (

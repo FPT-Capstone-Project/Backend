@@ -146,6 +146,13 @@ async function setupWorkflowDatabase() {
       description TEXT,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    CREATE TABLE cultivation_progress_configs (
+      mushroom_type_id INTEGER NOT NULL,
+      stage_code TEXT NOT NULL,
+      progress_percent SMALLINT NOT NULL,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      UNIQUE (mushroom_type_id, stage_code)
+    );
     CREATE TABLE cultivation_floors (
       floor_id SERIAL PRIMARY KEY,
       status TEXT NOT NULL

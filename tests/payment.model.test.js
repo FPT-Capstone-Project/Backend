@@ -223,6 +223,9 @@ function loadPaymentModel({
       if (statement.startsWith('INSERT INTO cultivation_progress')
         || statement.startsWith('INSERT INTO notifications')
         || statement.startsWith('INSERT INTO email_outbox')) return { rows: [] };
+      if (statement.startsWith('SELECT progress_percent FROM public.cultivation_progress_configs')) {
+        return { rows: [] };
+      }
       if (statement.startsWith("UPDATE orders SET payment_status = 'PAID', status = 'PROCESSING'")) {
         state.order.payment_status = 'PAID';
         state.order.status = 'PROCESSING';

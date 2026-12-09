@@ -436,6 +436,36 @@ CREATE TABLE public.cultivation_progress (
     FOREIGN KEY (session_id) REFERENCES public.cultivation_sessions(session_id)
 );
 
+CREATE TABLE public.cultivation_progress_configs (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  mushroom_type_id INTEGER NOT NULL,
+  stage_code VARCHAR(50) NOT NULL,
+  progress_percent SMALLINT NOT NULL DEFAULT 0,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT fk_progress_configs_mushroom
+    FOREIGN KEY (mushroom_type_id)
+    REFERENCES public.mushroom_types(mushroom_type_id)
+    ON UPDATE CASCADE
+    ON DELETE CASCADE,
+  CONSTRAINT uq_progress_config_mushroom_stage
+    UNIQUE (mushroom_type_id, stage_code),
+  CONSTRAINT chk_progress_config_percent
+    CHECK (progress_percent BETWEEN 0 AND 100),
+  CONSTRAINT chk_progress_config_stage
+    CHECK (stage_code IN (
+      'PENDING', 'SPAWN_PENDING', 'SPAWN_RESTING', 'MYCELIAL_DEVELOPMENT',
+      'THERMAL_SHOCK', 'READY_FOR_CULTIVATION', 'CULTIVATING',
+      'FRUITING_INITIATION', 'PINNING', 'YOUNG_FRUITING', 'MATURATION',
+      'HARVEST_READY', 'HARVESTING', 'COMPLETED'
+    ))
+);
+CREATE INDEX idx_progress_configs_mushroom_type
+  ON public.cultivation_progress_configs(mushroom_type_id);
+CREATE INDEX idx_progress_configs_stage
+  ON public.cultivation_progress_configs(stage_code);
+
 CREATE TABLE public.cultivation_session_trays (
   session_tray_id SERIAL PRIMARY KEY,
   session_id      INTEGER NOT NULL REFERENCES public.cultivation_sessions(session_id),
