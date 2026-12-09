@@ -45,6 +45,86 @@ const options = {
         },
       },
       schemas: {
+        HarvestPhoto: {
+          type: 'object',
+          required: ['url', 'public_id', 'resource_type', 'uploaded_at'],
+          properties: {
+            url: { type: 'string', format: 'uri' },
+            public_id: { type: 'string' },
+            resource_type: { type: 'string', enum: ['image'] },
+            uploaded_at: { type: 'string', format: 'date-time' },
+          },
+        },
+        HarvestRecord: {
+          type: 'object',
+          required: ['harvest_id', 'images'],
+          properties: {
+            harvest_id: { type: 'integer' },
+            session_id: { type: 'integer', nullable: true },
+            status: { type: 'string' },
+            total_weight_kg: { type: 'string', nullable: true },
+            usable_weight_kg: { type: 'string', nullable: true },
+            rejected_weight_kg: { type: 'string', nullable: true },
+            notes: { type: 'string', nullable: true },
+            images: { type: 'array', items: { $ref: '#/components/schemas/HarvestPhoto' } },
+          },
+        },
+        HarvestResponse: {
+          type: 'object',
+          properties: {
+            message: { type: 'string' },
+            data: { $ref: '#/components/schemas/HarvestRecord' },
+          },
+        },
+        HarvestDetailResponse: {
+          type: 'object',
+          properties: { data: { $ref: '#/components/schemas/HarvestRecord' } },
+        },
+        HarvestListResponse: {
+          type: 'object',
+          properties: {
+            data: { type: 'array', items: { $ref: '#/components/schemas/HarvestRecord' } },
+            total: { type: 'integer' },
+          },
+        },
+        OrderHarvestHistoryResponse: {
+          type: 'object',
+          properties: {
+            data: {
+              type: 'object',
+              properties: {
+                order_id: { type: 'integer' },
+                order_code: { type: 'string' },
+                harvests: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      session_id: { type: 'integer' },
+                      mushroom_type: {
+                        type: 'object',
+                        properties: { id: { type: 'integer' }, name: { type: 'string' } },
+                      },
+                      harvest: {
+                        type: 'object',
+                        nullable: true,
+                        required: ['harvest_id', 'images'],
+                        properties: {
+                          harvest_id: { type: 'integer' },
+                          status: { type: 'string' },
+                          total_weight_kg: { type: 'string', nullable: true },
+                          usable_weight_kg: { type: 'string', nullable: true },
+                          rejected_weight_kg: { type: 'string', nullable: true },
+                          images: { type: 'array', items: { $ref: '#/components/schemas/HarvestPhoto' } },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
         RegisterRequest: {
           type: 'object',
           required: ['email', 'password', 'fullName'],

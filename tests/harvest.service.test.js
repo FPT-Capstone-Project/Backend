@@ -1,10 +1,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const jpeg = { mimetype: 'image/jpeg', buffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) };
 
 function loadHarvestService() {
   const modelPath = require.resolve('../src/models/harvest.model');
   const realtimePath = require.resolve('../src/services/cultivationRealtime.service');
   const servicePath = require.resolve('../src/services/harvest.service');
+  require.cache[require.resolve('../src/services/cloudinary.service')] = {
+    exports: {
+      uploadMedia: async () => ({ mediaUrl: 'https://example.test/harvest.jpg', publicId: 'harvests/test', resourceType: 'image' }),
+    },
+  };
   const calls = [];
   const events = [];
   const model = {
@@ -55,19 +61,25 @@ function loadHarvestRequestService() {
 
 test('submits exactly the harvest quantity fields and publishes completion', async () => {
   const { service, calls, events } = loadHarvestService();
-  const payload = { sessionId: 15, totalWeightKg: 1, usableWeightKg: 1, rejectedWeightKg: 0, notes: ' Good ' };
-  const created = await service.createHarvest(payload, '2');
+  const payload = { sessionId: '15', totalWeightKg: '1', usableWeightKg: '1', rejectedWeightKg: '0', notes: ' Good ' };
+  const created = await service.createHarvest(payload, '2', [jpeg]);
   assert.deepEqual(created, { harvest_id: 8, session_id: 15, status: 'COMPLETED' });
+  const { images } = calls[0][1][1];
+  assert.equal(images.length, 1);
+  assert.equal(images[0].url, 'https://example.test/harvest.jpg');
+  assert.equal(images[0].public_id, 'harvests/test');
+  assert.equal(images[0].resource_type, 'image');
+  assert(Number.isFinite(Date.parse(images[0].uploaded_at)));
   assert.deepEqual(calls, [['create', [15, {
-    totalWeightKg: 1, usableWeightKg: 1, rejectedWeightKg: 0, notes: 'Good',
+    totalWeightKg: 1, usableWeightKg: 1, rejectedWeightKg: 0, notes: 'Good', images,
   }, 2]]]);
   assert.deepEqual(events, [[15, 'HARVEST_COMPLETED', { status: 'COMPLETED' }]]);
   for (const invalid of [
     { sessionId: 15 }, { ...payload, sessionId: 0 }, { ...payload, qualityGrade: 'A' },
-    { ...payload, notes: null }, { ...payload, totalWeightKg: '1' },
+    { ...payload, notes: null }, { ...payload, totalWeightKg: '' }, { ...payload, totalWeightKg: '0x01' },
     { ...payload, usableWeightKg: Infinity }, { ...payload, rejectedWeightKg: -1 },
   ]) {
-    await assert.rejects(service.createHarvest(invalid, 2), { statusCode: 400 });
+    await assert.rejects(service.createHarvest(invalid, 2, [jpeg]), { statusCode: 400 });
   }
   assert.equal(calls.length, 1);
 });

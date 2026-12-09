@@ -145,7 +145,11 @@ router.patch('/:orderId/cancel', authenticate, orderController.cancel);
  *         required: true
  *         schema: { type: integer, minimum: 1 }
  *     responses:
- *       200: { description: Order harvest history }
+ *       200:
+ *         description: Order harvest history
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/OrderHarvestHistoryResponse' }
  *       400: { description: Invalid order ID }
  *       401: { description: Missing or invalid JWT token }
  *       403: { description: Admin or Farm Operator role required }

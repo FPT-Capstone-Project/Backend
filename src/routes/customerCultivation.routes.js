@@ -35,6 +35,27 @@ const customerHistoryAccess = [authenticate, authorizeRoles(1, 2, 3)];
  */
 router.get('/sessions', authenticate, authorizeRoles(3), spawnInspectionController.customerSessions);
 
+/**
+ * @openapi
+ * /api/customer/orders/{orderId}/harvest-history:
+ *   get:
+ *     tags: [Harvests]
+ *     summary: Get harvest history for an owned order
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema: { type: integer, minimum: 1 }
+ *     responses:
+ *       200:
+ *         description: Order harvest history
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/OrderHarvestHistoryResponse' }
+ *       401: { description: Missing or invalid JWT }
+ *       404: { description: Order not found for this customer }
+ */
 router.get('/orders/:orderId/harvest-history', authenticate, orderController.customerHarvestHistory);
 
 /**

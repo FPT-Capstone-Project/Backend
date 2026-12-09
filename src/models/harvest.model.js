@@ -8,7 +8,7 @@ const harvestFields = `
   h.harvest_id, h.session_id, h.harvest_request_id, h.session_tray_id,
   h.harvested_by, h.harvest_date, h.status, h.total_weight_kg,
   h.usable_weight_kg, h.rejected_weight_kg, h.quality_grade, h.notes,
-  h.created_at, h.updated_at,
+  h.created_at, h.updated_at, h.images,
   s.status AS cultivation_status, s.harvest_status,
   oi.order_id, CONCAT('ORD-', oi.order_id) AS order_code,
   u.full_name AS customer_name,
@@ -34,6 +34,10 @@ function isHarvestReady(session) {
 
 async function create(sessionId, data, harvestedBy) {
   const client = await pool.connect();
+  let committing = false;
+  let discardClient = false;
+  let harvest;
+  let orderUpdate;
   try {
     await client.query('BEGIN');
     const sessionResult = await client.query(
@@ -92,9 +96,9 @@ async function create(sessionId, data, harvestedBy) {
     const result = await client.query(
       `INSERT INTO harvests (
          session_id, harvest_request_id, status, total_weight_kg, usable_weight_kg,
-         rejected_weight_kg, notes, harvest_date, harvested_by
+         rejected_weight_kg, notes, harvest_date, harvested_by, images
        )
-       VALUES ($1, $2, 'COMPLETED', $3, $4, $5, $6, CURRENT_DATE, $7)
+       VALUES ($1, $2, 'COMPLETED', $3, $4, $5, $6, CURRENT_DATE, $7, $8::jsonb)
        ON CONFLICT (session_id) DO UPDATE SET
          harvest_request_id = EXCLUDED.harvest_request_id,
          status = EXCLUDED.status,
@@ -104,30 +108,47 @@ async function create(sessionId, data, harvestedBy) {
          notes = EXCLUDED.notes,
          harvest_date = COALESCE(harvests.harvest_date, EXCLUDED.harvest_date),
          harvested_by = COALESCE(harvests.harvested_by, EXCLUDED.harvested_by),
+         images = EXCLUDED.images,
          updated_at = CURRENT_TIMESTAMP
        WHERE harvests.status IN ('PLANNED', 'IN_PROGRESS')
        RETURNING *`,
       [
         sessionId, request.harvest_request_id, data.totalWeightKg, data.usableWeightKg,
-        data.rejectedWeightKg, data.notes ?? null, harvestedBy,
+        data.rejectedWeightKg, data.notes ?? null, harvestedBy, JSON.stringify(data.images),
       ],
     );
     if (!result.rows.length) throw new AppError('Harvest already completed for this session', 409);
     const receiving = { ...session, ...request, session_id: sessionId };
     if (request.harvest_method === 'DELIVERY') await createForHarvest(client, receiving);
     const orderCompleted = await completeHarvestRequest(client, receiving);
-    await client.query('COMMIT');
-    if (orderCompleted) publishOrderUpdate(receiving.customer_id, receiving.order_id);
-    return result.rows[0];
+    committing = true;
+    const commit = await client.query('COMMIT');
+    committing = false;
+    if (commit.command === 'ROLLBACK') throw new AppError('Harvest transaction was rolled back', 500);
+    harvest = result.rows[0];
+    if (orderCompleted) orderUpdate = receiving;
   } catch (error) {
-    await client.query('ROLLBACK');
+    // A rejected constraint or serialization error at COMMIT proves the server did not commit.
+    const rejectedCommit = error.severity === 'ERROR' && /^(23\w{3}|40001|40P01)$/.test(error.code);
+    if (committing && !rejectedCommit) {
+      discardClient = true;
+      throw new AppError('Harvest save outcome is unknown. Check the session before retrying.',
+        503, 'HARVEST_COMMIT_UNKNOWN');
+    }
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      discardClient = true;
+    }
     if (error.constraint === 'chk_harvests_weight_classification') {
       throw new AppError('usableWeightKg and rejectedWeightKg must equal totalWeightKg', 400);
     }
     throw error;
   } finally {
-    client.release();
+    client.release(discardClient);
   }
+  if (orderUpdate) publishOrderUpdate(orderUpdate.customer_id, orderUpdate.order_id);
+  return harvest;
 }
 
 async function findById(harvestId) {
@@ -176,7 +197,7 @@ async function findOrderHistory(orderId) {
             s.session_id, s.mushroom_type_id, mt.name AS mushroom_type,
             h.harvest_id, h.status AS harvest_status, h.harvest_date,
             h.total_weight_kg, h.usable_weight_kg, h.rejected_weight_kg,
-            h.quality_grade, hr.harvest_method
+            h.quality_grade, h.images, hr.harvest_method
      FROM cultivation_sessions s
      INNER JOIN order_items oi ON oi.order_item_id = s.order_item_id
      INNER JOIN mushroom_types mt ON mt.mushroom_type_id = s.mushroom_type_id
@@ -203,6 +224,7 @@ async function findOrderHistory(orderId) {
         rejected_weight_kg: row.rejected_weight_kg,
         quality_grade: row.quality_grade,
         harvest_method: row.harvest_method,
+        images: row.images,
       },
     })),
   };

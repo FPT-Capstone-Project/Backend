@@ -19,4 +19,21 @@ const upload = multer({
   },
 });
 
+const harvestImages = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024 + 1, files: 5, fields: 5, fieldSize: 8192 },
+}).array('images', 5);
+
 module.exports = upload;
+module.exports.harvestImages = (req, res, next) => {
+  if (!req.is('multipart/form-data')) {
+    return next(new AppError('Use multipart/form-data to upload harvest images', 415));
+  }
+  return harvestImages(req, res, (error) => {
+    // Busboy emits plain errors for incomplete or malformed multipart bodies.
+    if (error && !(error instanceof multer.MulterError)) {
+      return next(new AppError('Invalid multipart form data', 400));
+    }
+    return next(error);
+  });
+};
