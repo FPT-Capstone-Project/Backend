@@ -6,6 +6,8 @@ const pendingDeliveryMigration = require('node:fs').readFileSync('migrations/038
 
 const lifecycleMigration = require('node:fs').readFileSync('migrations/041_decouple_harvest_and_shipment.sql', 'utf8');
 const shipmentHistoryMigration = require('node:fs').readFileSync('migrations/042_keep_cancelled_shipment_history.sql', 'utf8');
+const imageMigration = require('node:fs').readFileSync('migrations/047_add_harvest_images.sql', 'utf8');
+const jpeg = { mimetype: 'image/jpeg', buffer: Buffer.from([0xff, 0xd8, 0xff, 0xd9]) };
 
 function nextPickup(days = 1) {
   const date = new Date(Date.now() + 7 * 3600000);
@@ -13,8 +15,253 @@ function nextPickup(days = 1) {
   return `${date.toISOString().slice(0, 10)}T09:00:00+07:00`;
 }
 
-async function setupDatabase({ migrate = true, decouple = true } = {}) {
-  const db = new PGlite();
+test('multipart Harvest photos are validated, rolled back safely, and returned by each GET API', async (t) => {
+  const db = await setupDatabase();
+  t.after(() => db.close());
+  const uploaded = [];
+  const deleted = [];
+  let sequence = 0;
+  let failUploadAt = null;
+  let commitOutcome;
+  let discardClient;
+  const cloudinary = {
+    async uploadMedia(file, folder, options) {
+      assert.equal(folder, 'harvests');
+      assert.deepEqual(options, { resourceType: 'image' });
+      const asset = ++sequence;
+      if (asset === failUploadAt) throw new (require('../src/utils/app-error'))('Upload failed', 500);
+      const publicId = 'harvests/photo-' + asset;
+      uploaded.push({ publicId, mime: file.mimetype });
+      return { mediaUrl: 'https://example.test/' + publicId, publicId, resourceType: 'image' };
+    },
+    async deleteMedia(publicId, resourceType) {
+      assert.equal(resourceType, 'image');
+      deleted.push(publicId);
+    },
+  };
+  const connect = async () => ({
+    async query(sql, values) {
+      if (sql === 'COMMIT' && commitOutcome === 'lost') {
+        await db.query(sql);
+        const error = new Error('Connection lost after COMMIT');
+        error.code = 'ECONNRESET';
+        throw error;
+      }
+      return db.query(sql, values);
+    },
+    release(discard) { discardClient = discard; },
+  });
+  const models = loadModels(db, { cloudinary, connect });
+  const harvestRequests = models.harvestRequest;
+  await harvestRequests.create(1, { harvestMethod: 'DELIVERY', deliveryAddress: 'Delivery address' }, { user_id: 3, role_id: 3 });
+  await harvestRequests.create(2, { harvestMethod: 'PICKUP', scheduledAt: nextPickup() }, { user_id: 3, role_id: 3 });
+  await db.query("INSERT INTO harvests (session_id, status, notes) VALUES (3, 'COMPLETED', 'Legacy harvest')");
+  const legacyId = (await db.query('SELECT harvest_id FROM harvests WHERE session_id=3')).rows[0].harvest_id;
+
+  t.mock.method(require('../src/models/user.model'), 'findById', async (id) =>
+    (await db.query('SELECT * FROM users WHERE user_id=$1', [id])).rows[0]);
+  t.mock.method(require('../src/services/order.service'), 'getCustomerOrderDetails', async (id, orderId) => {
+    const { rows } = await db.query('SELECT order_id FROM orders WHERE user_id=$1 AND order_id=$2', [id, orderId]);
+    if (!rows.length) throw new (require('../src/utils/app-error'))('Order not found', 404);
+    return rows[0];
+  });
+  const server = require('../src/app').listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  const jwt = require('jsonwebtoken');
+  const host = 'http://127.0.0.1:' + server.address().port;
+  function request(path, userId, body, extraHeaders) {
+    const authorization = 'Bearer ' + jwt.sign({ sub: String(userId) }, require('../src/config/env').jwtSecret);
+    return fetch(host + '/api/' + path, {
+      headers: { authorization, ...extraHeaders },
+      ...(body ? { method: 'POST', body } : {}),
+    });
+  }
+  const jpg = Buffer.from('/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5/ooooA//2Q==', 'base64');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1QAAAAASUVORK5CYII=', 'base64');
+  const webp = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v89', 'base64');
+  const file = (bytes, mime) => new Blob([bytes], { type: mime });
+  const jpgFile = file(jpg, 'image/jpeg');
+  const form = (images, { sessionId = 1, total = '5.2', field = 'images' } = {}) => {
+    const body = new FormData();
+    for (const [key, value] of Object.entries({
+      sessionId: String(sessionId), totalWeightKg: total, usableWeightKg: '5', rejectedWeightKg: '0.2', notes: '',
+    })) body.append(key, value);
+    images.forEach((image) => body.append(field, image, 'harvest-photo'));
+    return body;
+  };
+  const submit = (images, input) => request('harvests', 1, form(images, input));
+
+  await t.test('rejects JSON, malformed multipart, invalid image counts, size, MIME and signatures', async () => {
+    assert.equal((await request('harvests', 1, '{}', { 'Content-Type': 'application/json' })).status, 415);
+    assert.equal((await request('harvests', 1, 'missing boundary', { 'Content-Type': 'multipart/form-data' })).status, 400);
+    assert.equal((await request('harvests', 3, form([jpgFile]))).status, 403);
+    const cases = [
+      [[], {}],
+      [Array(6).fill(jpgFile), {}],
+      [[file(Buffer.alloc(5 * 1024 * 1024 + 1), 'image/jpeg')], {}],
+      [[file('<svg/>', 'image/svg+xml')], {}],
+      [[file(png, 'image/jpeg')], {}],
+      [[file('<html></html>', 'image/jpeg')], {}],
+      [[jpgFile], { field: 'other' }],
+      [[jpgFile], { total: '0x5' }],
+    ];
+    for (const [images, input] of cases) assert.equal((await submit(images, input)).status, 400);
+    const url = form([]);
+    url.append('images', 'https://example.test/harvest.jpg');
+    assert.equal((await request('harvests', 1, url)).status, 400);
+    assert.deepEqual(uploaded, []);
+  });
+
+  await t.test('cleans up a partial upload and a confirmed database rollback', async () => {
+    failUploadAt = 1;
+    assert.equal((await submit([jpgFile])).status, 500);
+    assert.deepEqual(deleted, []);
+    failUploadAt = 3;
+    assert.equal((await submit([jpgFile, jpgFile])).status, 500);
+    assert.deepEqual(deleted, ['harvests/photo-2']);
+    failUploadAt = null;
+    const badWeights = await submit([jpgFile], { total: '6' });
+    assert.equal(badWeights.status, 400);
+    assert.deepEqual(deleted, ['harvests/photo-2', 'harvests/photo-4']);
+    assert.equal((await db.query('SELECT count(*)::int AS total FROM harvests WHERE session_id=1')).rows[0].total, 0);
+    assert.equal((await db.query('SELECT count(*)::int AS total FROM shipments')).rows[0].total, 0);
+  });
+
+  await t.test('stores JPEG, PNG and WebP and exposes photos on all Harvest GET routes', async () => {
+    const result = await submit([jpgFile, file(png, 'image/png'), file(webp, 'image/webp')]);
+    assert.equal(result.status, 201, await result.clone().text());
+    const { data } = await result.json();
+    const { images, harvest_id: id } = data;
+    assert.equal(images.length, 3);
+    assert.deepEqual(uploaded.slice(-3).map(({ mime }) => mime), ['image/jpeg', 'image/png', 'image/webp']);
+    assert(images.every((image) => image.resource_type === 'image' && Number.isFinite(Date.parse(image.uploaded_at))));
+    for (const user of [1, 5]) {
+      const detail = await request('harvests/' + id, user);
+      assert.equal(detail.status, 200);
+      assert.deepEqual((await detail.json()).data.images, images);
+    }
+    const list = await request('harvests/admin?status=COMPLETED', 1);
+    assert.equal(list.status, 200);
+    const listing = await list.json();
+    assert.equal(listing.total, 2);
+    assert.deepEqual(listing.data.find((row) => row.harvest_id === id).images, images);
+    assert.deepEqual(listing.data.find((row) => row.harvest_id === legacyId).images, []);
+    const legacy = await request('harvests/' + legacyId, 5);
+    assert.deepEqual((await legacy.json()).data.images, []);
+    for (const [route, user] of [['orders/1/harvest-history', 5], ['customer/orders/1/harvest-history', 3]]) {
+      const history = await request(route, user);
+      assert.equal(history.status, 200);
+      assert.deepEqual((await history.json()).data.harvests[0].harvest.images, images);
+    }
+    const legacyHistory = await request('customer/orders/3/harvest-history', 3);
+    assert.deepEqual((await legacyHistory.json()).data.harvests[0].harvest.images, []);
+    assert.equal((await request('customer/orders/1/harvest-history', 1)).status, 404);
+    assert.equal((await db.query('SELECT count(*)::int AS total FROM shipments WHERE order_id=1')).rows[0].total, 1);
+  });
+
+  await t.test('retains uploaded assets if COMMIT may already have succeeded', async () => {
+    commitOutcome = 'lost';
+    const deletedBefore = deleted.length;
+    const result = await submit([jpgFile], { sessionId: 2 });
+    assert.equal(result.status, 503);
+    assert.equal((await result.json()).code, 'HARVEST_COMMIT_UNKNOWN');
+    assert.equal(discardClient, true);
+    assert.equal(deleted.length, deletedBefore);
+    const { rows: [saved] } = await db.query('SELECT images FROM harvests WHERE session_id=2');
+    assert.equal(saved.images.length, 1);
+    assert.equal(saved.images[0].public_id, uploaded.at(-1).publicId);
+  });
+});
+
+const harvestTestPort = Number(process.env.HARVEST_TEST_POSTGRES_PORT);
+test('concurrent Harvest submissions contend on independent PostgreSQL connections',
+  { skip: !harvestTestPort, timeout: 12000 }, async (t) => {
+    const { Pool } = require('pg');
+    const schema = 'harvest_images_test_' + process.pid;
+    const pool = new Pool({
+      host: '127.0.0.1', port: harvestTestPort, database: 'postgres', user: 'postgres',
+      password: '', ssl: false, options: '-c search_path=' + schema, connectionTimeoutMillis: 3000,
+    });
+    t.after(() => pool.end());
+    await pool.query('CREATE SCHEMA ' + schema);
+    const db = {
+      exec: (sql) => pool.query(sql.replaceAll('public.', schema + '.')),
+      query: pool.query.bind(pool),
+    };
+    await setupDatabase({ db });
+    const deleted = [];
+    const pids = [];
+    let blockAfterLock;
+    const connect = async () => {
+      const client = await pool.connect();
+      pids.push(client.processID);
+      return {
+        async query(sql, params) {
+          const result = await client.query(sql, params);
+          if (blockAfterLock && sql.includes('FOR UPDATE OF s')) await blockAfterLock();
+          return result;
+        },
+        release: client.release.bind(client),
+      };
+    };
+    let asset = 0;
+    const { harvestService, harvestRequest } = loadModels(db, {
+      connect,
+      cloudinary: {
+        async uploadMedia() {
+          const publicId = 'harvests/native-' + ++asset;
+          return { mediaUrl: 'https://example.test/' + publicId, publicId, resourceType: 'image' };
+        },
+        async deleteMedia(id) { deleted.push(id); },
+      },
+    });
+    await harvestRequest.create(1, { harvestMethod: 'DELIVERY', deliveryAddress: 'Delivery address' }, { user_id: 3, role_id: 3 });
+
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let gotLock;
+    const locked = new Promise((resolve) => { gotLock = resolve; });
+    blockAfterLock = async () => {
+      blockAfterLock = null;
+      gotLock();
+      await gate;
+    };
+    const start = pids.length;
+    const submit = () => harvestService.createHarvest({ sessionId: 1, totalWeightKg: 5, usableWeightKg: 5,
+      rejectedWeightKg: 0, notes: '' }, 1);
+    const first = submit();
+    await Promise.race([locked, first.then(() => assert.fail('First request did not acquire a lock'))]);
+    const second = submit();
+    const settlements = Promise.allSettled([first, second]);
+    let seen = false;
+    try {
+      for (let i = 0; i < 100 && !seen; i += 1) {
+        if (pids[start + 1]) {
+          assert.notEqual(pids[start], pids[start + 1]);
+          const { rows: [row] } = await pool.query('SELECT pg_blocking_pids($1) AS blockers', [pids[start + 1]]);
+          seen = row.blockers.includes(pids[start]);
+        }
+        if (!seen) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    } finally { release(); }
+    const [success, conflict] = await settlements;
+    assert(seen, 'Second PostgreSQL session waited for the locked cultivation session');
+    assert.equal(success.status, 'fulfilled');
+    assert.equal(conflict.status, 'rejected');
+    assert.equal(conflict.reason.statusCode, 409);
+    assert.deepEqual(deleted, ['harvests/native-2']);
+    const { rows } = await db.query('SELECT images FROM harvests WHERE session_id=1');
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].images[0].public_id, 'harvests/native-1');
+    assert.equal((await db.query('SELECT count(*)::int AS total FROM shipments WHERE order_id=1')).rows[0].total, 1);
+  });
+
+async function setupDatabase({ migrate = true, decouple = true, db = new PGlite() } = {}) {
   await db.exec(`
     CREATE TABLE users (
       user_id SERIAL PRIMARY KEY,
@@ -156,19 +403,20 @@ async function setupDatabase({ migrate = true, decouple = true } = {}) {
       await db.exec(shipmentHistoryMigration);
     }
   }
+  await db.exec(imageMigration);
   return db;
 }
 
-function loadModels(db) {
+function loadModels(db, { cloudinary, connect } = {}) {
   const dbPath = require.resolve('../src/config/db');
   const harvestPath = require.resolve('../src/models/harvest.model');
   const requestPath = require.resolve('../src/models/harvestRequest.model');
   const harvestServicePath = require.resolve('../src/services/harvest.service');
   const pool = {
-    connect: async () => ({
+    connect: connect || (async () => ({
       query: (query, values = []) => db.query(query, values),
       release: () => {},
-    }),
+    })),
     query: (query, values = []) => db.query(query, values),
   };
 
@@ -180,13 +428,23 @@ function loadModels(db) {
   delete require.cache[harvestServicePath];
   delete require.cache[require.resolve('../src/services/harvestRequest.service')];
   require.cache[dbPath] = { exports: pool };
+  require.cache[require.resolve('../src/services/cloudinary.service')] = {
+    exports: cloudinary || {
+      uploadMedia: async () => ({ mediaUrl: 'https://example.test/harvest.jpg', publicId: 'harvests/test', resourceType: 'image' }),
+      deleteMedia: async () => {},
+    },
+  };
+  const harvestService = require('../src/services/harvest.service');
   return {
     shipment: require('../src/models/shipment.model'),
     shipmentService: require('../src/services/shipment.service'),
     harvest: require('../src/models/harvest.model'),
     harvestRequest: require('../src/models/harvestRequest.model'),
     harvestRequestService: require('../src/services/harvestRequest.service'),
-    harvestService: require('../src/services/harvest.service'),
+    harvestService: {
+      ...harvestService,
+      createHarvest: (payload, actor, files = [jpeg]) => harvestService.createHarvest(payload, actor, files),
+    },
   };
 }
 

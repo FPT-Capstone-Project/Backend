@@ -542,7 +542,8 @@ CREATE TABLE public.harvests (
   harvested_by       INTEGER REFERENCES public.users(user_id),
   total_weight_kg    NUMERIC,
   usable_weight_kg   NUMERIC,
-  rejected_weight_kg NUMERIC DEFAULT 0
+  rejected_weight_kg NUMERIC DEFAULT 0,
+  images             JSONB NOT NULL DEFAULT '[]'::jsonb
 );
 
 CREATE TABLE public.cameras (

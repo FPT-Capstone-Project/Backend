@@ -78,8 +78,10 @@ test('WF-04 routes enforce staff harvest access and authenticated receiving owne
       assert.equal(response.status, role === null ? 401 : role === 3 ? 403 : 204);
     }
 
+    const body = new FormData();
+    body.append('sessionId', '15');
     const created = await fetch(`http://127.0.0.1:${server.address().port}/api/harvests`, {
-      method: 'POST', headers: headers(operatorToken), body: JSON.stringify({ sessionId: 15 }),
+      method: 'POST', headers: { authorization: `Bearer ${operatorToken}` }, body,
     });
     assert.equal(created.status, 204);
 
@@ -141,6 +143,25 @@ test('WF-04 routes enforce staff harvest access and authenticated receiving owne
     assert.equal(calls[5].user.role_id, 3);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('Swagger describes multipart Harvest files and photo metadata in each response', () => {
+  const { paths, components: { schemas } } = require('../src/config/swagger');
+  const content = paths['/api/harvests'].post.requestBody.content;
+  assert.deepEqual(Object.keys(content), ['multipart/form-data']);
+  const { schema } = content['multipart/form-data'];
+  assert(schema.required.includes('images'));
+  assert.deepEqual(schema.properties.images.items, { type: 'string', format: 'binary' });
+  assert.equal(schema.properties.images.minItems, 1);
+  assert.equal(schema.properties.images.maxItems, 5);
+  const photoRef = '#/components/schemas/HarvestPhoto';
+  assert.equal(schemas.HarvestRecord.properties.images.items.$ref, photoRef);
+  const history = schemas.OrderHarvestHistoryResponse.properties.data.properties.harvests.items;
+  assert.equal(history.properties.harvest.properties.images.items.$ref, photoRef);
+  for (const path of ['/api/orders/{orderId}/harvest-history', '/api/customer/orders/{orderId}/harvest-history']) {
+    assert.equal(paths[path].get.responses['200'].content['application/json'].schema.$ref,
+      '#/components/schemas/OrderHarvestHistoryResponse');
   }
 });
 

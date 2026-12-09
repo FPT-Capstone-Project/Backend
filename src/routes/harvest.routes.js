@@ -1,6 +1,7 @@
 const express = require('express');
 const harvestController = require('../controllers/harvest.controller');
 const { authenticate, authorizeRoles } = require('../middlewares/auth.middleware');
+const { harvestImages } = require('../middlewares/upload.middleware');
 
 const router = express.Router();
 const adminOrFarmOperator = [authenticate, authorizeRoles(1, 2)];
@@ -15,26 +16,38 @@ const adminOrFarmOperator = [authenticate, authorizeRoles(1, 2)];
  *     requestBody:
  *       required: true
  *       content:
- *         application/json:
+ *         multipart/form-data:
  *           schema:
  *             type: object
  *             additionalProperties: false
- *             required: [sessionId, totalWeightKg, usableWeightKg, rejectedWeightKg, notes]
+ *             required: [sessionId, totalWeightKg, usableWeightKg, rejectedWeightKg, notes, images]
  *             properties:
  *               sessionId: { type: integer, minimum: 1, example: 15 }
  *               totalWeightKg: { type: number, minimum: 0 }
  *               usableWeightKg: { type: number, minimum: 0 }
  *               rejectedWeightKg: { type: number, minimum: 0 }
  *               notes: { type: string, maxLength: 2000 }
+ *               images:
+ *                 type: array
+ *                 minItems: 1
+ *                 maxItems: 5
+ *                 description: Upload one to five JPEG, PNG, or WebP files, up to 5 MB per file.
+ *                 items: { type: string, format: binary }
  *     responses:
- *       201: { description: Harvest completed and pending shipment created for DELIVERY }
+ *       201:
+ *         description: Harvest completed and pending shipment created for DELIVERY
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/HarvestResponse' }
  *       400: { description: Invalid input or weights do not add up }
  *       401: { description: Missing or invalid JWT token }
  *       403: { description: Admin or Farm Operator role required }
  *       404: { description: Cultivation session not found }
  *       409: { description: Session is not harvest ready or already has a harvest }
+ *       415: { description: Expected multipart/form-data }
+ *       503: { description: Harvest save outcome is unknown and needs reconciliation }
  */
-router.post('/', adminOrFarmOperator, harvestController.create);
+router.post('/', adminOrFarmOperator, harvestImages, harvestController.create);
 
 /**
  * @openapi
@@ -60,7 +73,11 @@ router.post('/', adminOrFarmOperator, harvestController.create);
  *         name: orderId
  *         schema: { type: integer, minimum: 1 }
  *     responses:
- *       200: { description: Harvest list with order, customer, mushroom, yield, and receiving method }
+ *       200:
+ *         description: Harvest list with order, customer, mushroom, yield, receiving method and photos
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/HarvestListResponse' }
  *       400: { description: Invalid filter }
  *       401: { description: Missing or invalid JWT token }
  *       403: { description: Admin or Farm Operator role required }
@@ -81,7 +98,11 @@ router.get('/admin', adminOrFarmOperator, harvestController.adminList);
  *         required: true
  *         schema: { type: integer, minimum: 1 }
  *     responses:
- *       200: { description: Harvest detail }
+ *       200:
+ *         description: Harvest detail
+ *         content:
+ *           application/json:
+ *             schema: { $ref: '#/components/schemas/HarvestDetailResponse' }
  *       400: { description: Invalid harvest ID }
  *       401: { description: Missing or invalid JWT token }
  *       403: { description: Admin or Farm Operator role required }

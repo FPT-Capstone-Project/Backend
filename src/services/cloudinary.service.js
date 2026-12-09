@@ -103,7 +103,7 @@ async function uploadImage(file, folder = 'mushroom-types') {
   return uploadImageBuffer(file, folder, false);
 }
 
-async function uploadMedia(file, folder) {
+async function uploadMedia(file, folder, { resourceType = 'auto' } = {}) {
   if (!file) throw new AppError('Media file is required', 400);
 
   const config = cloudinary.config();
@@ -113,7 +113,7 @@ async function uploadMedia(file, folder) {
 
   return new Promise((resolve, reject) => {
     const uploadStream = cloudinary.uploader.upload_stream(
-      { folder, resource_type: 'auto' },
+      { folder, resource_type: resourceType },
       (error, result) => {
         if (error) {
           reject(new AppError('Failed to upload media to Cloudinary', 500));
