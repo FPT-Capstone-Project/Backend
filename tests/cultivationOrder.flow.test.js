@@ -49,6 +49,12 @@ test('creates a session and consumes tray and spawn holds after PayOS payment on
         price NUMERIC NOT NULL,
         status VARCHAR NOT NULL
       );
+      CREATE TABLE cultivation_progress_configs (
+        mushroom_type_id INTEGER NOT NULL,
+        stage_code TEXT NOT NULL,
+        progress_percent SMALLINT NOT NULL,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE
+      );
       CREATE TABLE cultivation_floors (
         floor_id SERIAL PRIMARY KEY,
         room_id INTEGER NOT NULL DEFAULT 1,
@@ -200,6 +206,11 @@ test('creates a session and consumes tray and spawn holds after PayOS payment on
       Number(payment.expires_at_epoch),
       Math.floor(new Date(payment.expires_at).getTime() / 1000),
     );
+    await db.query(
+      `INSERT INTO cultivation_progress_configs
+       (mushroom_type_id, stage_code, progress_percent)
+       VALUES (1, 'SPAWN_PENDING', 8)`,
+    );
     assert.equal((await db.query('SELECT * FROM email_outbox')).rows.length, 0);
     const failedAttempt = await paymentModel.markPayosPaymentAsPaid(payment.payment_id, 314, 'PAYOS-1');
     assert.equal(failedAttempt, null);
@@ -207,6 +218,15 @@ test('creates a session and consumes tray and spawn holds after PayOS payment on
     const paid = await paymentModel.markPayosPaymentAsPaid(payment.payment_id, 315, 'PAYOS-1');
     assert.equal(paid.status, 'PAID');
     await paymentModel.markPayosPaymentAsPaid(payment.payment_id, 315, 'PAYOS-1');
+    const initialProgress = await db.query(
+      `SELECT cp.progress_percent
+       FROM cultivation_progress cp
+       INNER JOIN cultivation_sessions s ON s.session_id = cp.session_id
+       WHERE cp.current_stage = 'SPAWN_PENDING'
+       ORDER BY s.session_id`,
+    );
+    assert.ok(initialProgress.rows.length > 0);
+    assert.ok(initialProgress.rows.every((row) => Number(row.progress_percent) === 8));
     const { rows: receipts } = await db.query('SELECT * FROM email_outbox');
     assert.equal(receipts.length, 1);
     const [receipt] = receipts;

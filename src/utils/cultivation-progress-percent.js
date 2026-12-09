@@ -14,6 +14,7 @@ const PROGRESS_PERCENT_BY_STAGE = Object.freeze({
   HARVESTING: 98,
   COMPLETED: 100,
 });
+const SUPPORTED_CULTIVATION_STAGES = Object.freeze(Object.keys(PROGRESS_PERCENT_BY_STAGE));
 
 function getProgressPercentForStage(stage) {
   return Object.prototype.hasOwnProperty.call(PROGRESS_PERCENT_BY_STAGE, stage)
@@ -21,4 +22,20 @@ function getProgressPercentForStage(stage) {
     : 0;
 }
 
-module.exports = { getProgressPercentForStage };
+async function getConfiguredProgressPercentForStage(client, mushroomTypeId, stage) {
+  const result = await client.query(
+    `SELECT progress_percent
+     FROM public.cultivation_progress_configs
+     WHERE mushroom_type_id = $1 AND stage_code = $2 AND is_active = TRUE`,
+    [mushroomTypeId, stage],
+  );
+  return result.rows[0]
+    ? Number(result.rows[0].progress_percent)
+    : getProgressPercentForStage(stage);
+}
+
+module.exports = {
+  getProgressPercentForStage,
+  getConfiguredProgressPercentForStage,
+  SUPPORTED_CULTIVATION_STAGES,
+};

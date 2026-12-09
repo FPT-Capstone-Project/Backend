@@ -81,6 +81,13 @@ async function setupDatabase() {
       description TEXT,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE cultivation_progress_configs (
+      mushroom_type_id INTEGER NOT NULL,
+      stage_code TEXT NOT NULL,
+      progress_percent SMALLINT NOT NULL,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      UNIQUE (mushroom_type_id, stage_code)
+    );
     CREATE TABLE cultivation_inspection_images (
       image_id SERIAL PRIMARY KEY, inspection_id INTEGER, image_url TEXT, caption TEXT, uploaded_at TIMESTAMPTZ
     );
@@ -530,6 +537,25 @@ test('cancelling a session appends its last progress percentage with the cancell
     assert.equal(latest.current_stage, 'CANCELLED');
     assert.equal(Number(latest.progress_percent), 45);
     assert.match(latest.description, /Unable to continue/);
+  } finally { await db.close(); }
+});
+
+test('growth progress uses the active mushroom-specific stage configuration', async () => {
+  const db = await setupDatabase();
+  try {
+    const model = loadModel(db);
+    await db.query(
+      `INSERT INTO cultivation_progress_configs
+       (mushroom_type_id, stage_code, progress_percent)
+       VALUES (1, 'YOUNG_FRUITING', 77)`,
+    );
+    await model.assignTraysForAdmin(1, { floorId: 1, trayIds: [1, 2] });
+    const updated = await model.updateGrowthForAdmin(1, {
+      currentStage: 'YOUNG_FRUITING',
+      condition: 'NORMAL',
+    });
+
+    assert.equal(Number(updated.progress_percent), 77);
   } finally { await db.close(); }
 });
 

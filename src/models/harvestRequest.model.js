@@ -1,7 +1,7 @@
 const pool = require('../config/db');
 const { changeHarvestShipment, validateHarvestRecipient } = require('./shipment.model');
 const AppError = require('../utils/app-error');
-const { getProgressPercentForStage } = require('../utils/cultivation-progress-percent');
+const { getConfiguredProgressPercentForStage } = require('../utils/cultivation-progress-percent');
 
 function isStaff(actor) {
   return [1, 2].includes(Number(actor?.role_id));
@@ -367,12 +367,14 @@ async function cancel(harvestRequestId, actor) {
 
 async function completeHarvestRequest(client, request) {
   const latestProgressResult = await client.query(
-    `SELECT current_stage, progress_percent, start_date, expected_harvest_date, condition
-     FROM cultivation_progress
-     WHERE session_id = $1
-     ORDER BY progress_id DESC
+    `SELECT cp.current_stage, cp.progress_percent, cp.start_date,
+            cp.expected_harvest_date, cp.condition, s.mushroom_type_id
+     FROM cultivation_progress cp
+     INNER JOIN cultivation_sessions s ON s.session_id = cp.session_id
+     WHERE cp.session_id = $1
+     ORDER BY cp.progress_id DESC
      LIMIT 1
-     FOR UPDATE`,
+     FOR UPDATE OF cp`,
     [request.session_id],
   );
   const latestProgress = latestProgressResult.rows[0];
@@ -395,7 +397,7 @@ async function completeHarvestRequest(client, request) {
       latestProgress?.current_stage ?? 'COMPLETED',
       Math.max(
         Number(latestProgress?.progress_percent ?? 0),
-        getProgressPercentForStage('COMPLETED'),
+        await getConfiguredProgressPercentForStage(client, latestProgress?.mushroom_type_id, 'COMPLETED'),
       ),
       latestProgress?.start_date ?? null,
       latestProgress?.expected_harvest_date ?? null,

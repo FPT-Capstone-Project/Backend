@@ -139,6 +139,9 @@ function loadPaymentModel({
         return { rows: [] };
       }
       if (statement.startsWith('INSERT INTO cultivation_progress')) return { rows: [] };
+      if (statement.startsWith('SELECT progress_percent FROM public.cultivation_progress_configs')) {
+        return { rows: [] };
+      }
       if (statement.startsWith('INSERT INTO notifications')) {
         state.notifications.push(statement.includes('PAYMENT_REFUND_REQUIRED') ? 'REFUND' : 'STARTED');
         return { rows: [] };

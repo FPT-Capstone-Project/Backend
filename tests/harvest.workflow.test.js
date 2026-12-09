@@ -66,6 +66,13 @@ async function setupDatabase({ migrate = true, decouple = true } = {}) {
       description TEXT,
       updated_at TIMESTAMPTZ
     );
+    CREATE TABLE cultivation_progress_configs (
+      mushroom_type_id INTEGER NOT NULL,
+      stage_code TEXT NOT NULL,
+      progress_percent SMALLINT NOT NULL,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      UNIQUE (mushroom_type_id, stage_code)
+    );
     CREATE TABLE harvest_requests (
       harvest_request_id SERIAL PRIMARY KEY,
       session_id INTEGER NOT NULL UNIQUE REFERENCES cultivation_sessions(session_id),

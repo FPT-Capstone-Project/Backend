@@ -1,6 +1,6 @@
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
-const { getProgressPercentForStage } = require('../utils/cultivation-progress-percent');
+const { getConfiguredProgressPercentForStage } = require('../utils/cultivation-progress-percent');
 
 const sessionSelect = `
   SELECT s.session_id, s.status, s.harvest_status, s.start_at, s.harvest_date, s.duration_days,
@@ -482,7 +482,7 @@ async function changeStage(sessionId, nextStage) {
         nextStage,
         updated.rows[0].harvest_date,
         `Spawn stage changed to ${nextStage}`,
-        getProgressPercentForStage(nextStage),
+        await getConfiguredProgressPercentForStage(client, session.mushroom_type_id, nextStage),
       ],
     );
     const stageMessages = {

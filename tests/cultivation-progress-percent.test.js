@@ -1,6 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { getProgressPercentForStage } = require('../src/utils/cultivation-progress-percent');
+const {
+  getProgressPercentForStage,
+  getConfiguredProgressPercentForStage,
+} = require('../src/utils/cultivation-progress-percent');
 
 test('maps each cultivation stage to its assigned progress percentage', () => {
   for (const [stage, progressPercent] of [
@@ -21,4 +24,24 @@ test('maps each cultivation stage to its assigned progress percentage', () => {
   ]) {
     assert.equal(getProgressPercentForStage(stage), progressPercent, stage);
   }
+});
+
+test('uses an active mushroom-specific progress configuration before the default', async () => {
+  const queries = [];
+  const client = {
+    query: async (sql, values) => {
+      queries.push({ sql, values });
+      return { rows: [{ progress_percent: 42 }] };
+    },
+  };
+
+  assert.equal(await getConfiguredProgressPercentForStage(client, 9, 'PINNING'), 42);
+  assert.deepEqual(queries[0].values, [9, 'PINNING']);
+  assert.match(queries[0].sql, /is_active = TRUE/);
+});
+
+test('uses the existing stage default when no active mushroom configuration exists', async () => {
+  const client = { query: async () => ({ rows: [] }) };
+  assert.equal(await getConfiguredProgressPercentForStage(client, 9, 'PINNING'), 50);
+  assert.equal(await getConfiguredProgressPercentForStage(client, 9, 'CANCELLED'), 0);
 });

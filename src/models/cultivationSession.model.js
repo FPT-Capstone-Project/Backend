@@ -2,7 +2,10 @@ const { publishOrderUpdate } = require('../socket');
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
 const { summarize: summarizeGrowingConditions } = require('../services/autoMisting.profile');
-const { getProgressPercentForStage } = require('../utils/cultivation-progress-percent');
+const {
+  getProgressPercentForStage,
+  getConfiguredProgressPercentForStage,
+} = require('../utils/cultivation-progress-percent');
 const { enqueueHarvestReady } = require('./emailOutbox.model');
 
 const trayGrowthStages = "('FRUITING_INITIATION', 'PINNING', 'YOUNG_FRUITING', 'MATURATION')";
@@ -506,7 +509,11 @@ async function assignTraysForAdmin(sessionId, data) {
       `INSERT INTO cultivation_progress (
          session_id, current_stage, progress_percent, start_date, expected_harvest_date, description
        ) VALUES ($1, 'FRUITING_INITIATION', $3, CURRENT_DATE, $2::date, 'Cultivation started after tray assignment')`,
-      [sessionId, started.rows[0].harvest_date, getProgressPercentForStage('FRUITING_INITIATION')],
+      [
+        sessionId,
+        started.rows[0].harvest_date,
+        await getConfiguredProgressPercentForStage(client, session.mushroom_type_id, 'FRUITING_INITIATION'),
+      ],
     );
     await client.query(
       `INSERT INTO notifications (
@@ -646,7 +653,7 @@ async function updateGrowthForAdmin(sessionId, data) {
     const latest = await lockLatestProgress(client, sessionId);
     const progressPercent = Math.max(
       latest ? Number(latest.progress_percent) : 0,
-      getProgressPercentForStage(data.currentStage),
+      await getConfiguredProgressPercentForStage(client, session.mushroom_type_id, data.currentStage),
     );
     if (latest?.current_stage === 'MATURATION' && data.currentStage !== 'MATURATION') {
       throw new AppError('Mature growth cannot move back to growing', 409);
@@ -807,7 +814,11 @@ async function updateHarvestReadinessForAdmin(sessionId, data) {
     );
     const readinessProgressPercent = Math.max(
       Number(latest.progress_percent),
-      getProgressPercentForStage(data.harvestReady ? 'HARVEST_READY' : latest.current_stage),
+      await getConfiguredProgressPercentForStage(
+        client,
+        session.mushroom_type_id,
+        data.harvestReady ? 'HARVEST_READY' : latest.current_stage,
+      ),
     );
     await client.query(
       `INSERT INTO cultivation_progress (
@@ -974,7 +985,7 @@ async function createInspectionFromQrForAdmin(qrToken, data, inspectedBy) {
 
 async function findTrayGrowthStatusForAdmin(sessionId, db = pool) {
   const result = await db.query(
-    `SELECT s.session_id, (
+    `SELECT s.session_id, s.mushroom_type_id, (
        SELECT current_stage
        FROM cultivation_progress
        WHERE session_id = s.session_id
@@ -1061,7 +1072,12 @@ async function saveDailyTrayGrowth(client, sessionTrayId, data, inspectedBy) {
 }
 
 async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspectedBy, readinessNotificationAuthor = null) {
-  const { trays, synchronization, session_stage: previousStage } = await findTrayGrowthStatusForAdmin(sessionId, client);
+  const {
+    trays,
+    synchronization,
+    session_stage: previousStage,
+    mushroom_type_id: mushroomTypeId,
+  } = await findTrayGrowthStatusForAdmin(sessionId, client);
   const { growth_status: growthStatus } = trays.find((tray) => tray.session_tray_id === sessionTrayId);
   const stageChanged = synchronization.is_synchronized && growthStatus !== previousStage;
   if (stageChanged) {
@@ -1083,7 +1099,11 @@ async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspected
          LIMIT 1
        ) p ON TRUE
        WHERE s.session_id = $1`,
-      [sessionId, growthStatus, getProgressPercentForStage(growthStatus)],
+      [
+        sessionId,
+        growthStatus,
+        await getConfiguredProgressPercentForStage(client, mushroomTypeId, growthStatus),
+      ],
     );
   }
 
@@ -1115,7 +1135,10 @@ async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspected
           [
             sessionId,
             latestProgress.current_stage,
-            Math.max(Number(latestProgress.progress_percent), getProgressPercentForStage('HARVEST_READY')),
+            Math.max(
+              Number(latestProgress.progress_percent),
+              await getConfiguredProgressPercentForStage(client, mushroomTypeId, 'HARVEST_READY'),
+            ),
             latestProgress.start_date,
             latestProgress.expected_harvest_date,
             latestProgress.condition,
@@ -1307,7 +1330,7 @@ async function completeForAdmin(sessionId, note) {
         latestProgress?.current_stage ?? 'COMPLETED',
         Math.max(
           Number(latestProgress?.progress_percent ?? 0),
-          getProgressPercentForStage('COMPLETED'),
+          await getConfiguredProgressPercentForStage(client, session.mushroom_type_id, 'COMPLETED'),
         ),
         latestProgress?.start_date ?? session.start_at,
         latestProgress?.expected_harvest_date ?? session.harvest_date,
