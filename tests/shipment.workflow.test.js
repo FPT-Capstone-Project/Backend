@@ -290,6 +290,9 @@ test('shipment routes restrict listing and status changes to staff roles', async
       orderList: handler('orderList'),
       updateStatus: handler('update'),
       updateDetails: handler('updateDetails'),
+      quoteGhn: handler('quoteGhn'),
+      approveGhn: handler('approveGhn'),
+      createGhn: handler('createGhn'),
     },
   };
   delete require.cache[authMiddlewarePath];

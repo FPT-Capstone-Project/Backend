@@ -4,6 +4,7 @@ process.env.TZ = 'Asia/Ho_Chi_Minh';
 const http = require('node:http');
 const app = require('./app');
 const env = require('./config/env');
+const { getConfig: getGhnConfig } = require('./services/ghnClient.service');
 const { initializeSocketServer } = require('./socket');
 const paymentRealtime = require('./services/paymentRealtime.service');
 const iotMqtt = require('./services/iotMqtt.service');
@@ -15,6 +16,14 @@ const automaticCapture = require('./services/automaticCapture.worker');
 const emailOutbox = require('./services/emailOutbox.worker');
 const environmentHistory = require('../jobs/environmentHistory.job');
 const baseUrl = process.env.SERVER_URL || `http://localhost:${env.port}`;
+
+if ([env.ghnBaseUrl, env.ghnToken, env.ghnShopId, env.ghnWebhookSecret].some(Boolean)) {
+  try {
+    getGhnConfig();
+  } catch {
+    console.warn('GHN configuration is incomplete or invalid');
+  }
+}
 
 const payosPaymentExpiryInterval = setInterval(() => {
   paymentModel.expireStalePayosPayments()

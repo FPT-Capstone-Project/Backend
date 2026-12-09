@@ -1,4 +1,5 @@
 const shipmentModel = require('../models/shipment.model');
+const ghnShipment = require('./ghnShipment.service');
 const AppError = require('../utils/app-error');
 
 const SHIPMENT_STATUSES = ['PENDING', 'SHIPPED', 'IN_TRANSIT', 'DELIVERED', 'CANCELLED', 'RETURNED'];
@@ -173,6 +174,9 @@ async function updateShipmentDetails(shipmentId, payload = {}, actor) {
 }
 
 module.exports = {
+  quoteGhnShipment: (id, body) => ghnShipment.quoteShipment(parseId(id, 'shipmentId'), body),
+  approveGhnQuote: (id, body, actor) => ghnShipment.approveQuote(parseId(id, 'shipmentId'), body, actor),
+  createGhnOrder: (id, body, actor) => ghnShipment.createOrder(parseId(id, 'shipmentId'), body, actor),
   createShipment,
   listShipments,
   listShipmentsForOrder,

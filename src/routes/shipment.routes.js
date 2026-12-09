@@ -1,6 +1,7 @@
 const express = require('express');
 const shipmentController = require('../controllers/shipment.controller');
 const { authenticate, authorizeRoles } = require('../middlewares/auth.middleware');
+const AppError = require('../utils/app-error');
 
 const router = express.Router();
 const adminOrFarmOperator = [authenticate, authorizeRoles(1, 2)];
@@ -184,5 +185,18 @@ router.patch('/:id/status', adminOrFarmOperator, shipmentController.updateStatus
  *       409: { description: Shipment is not eligible for receipt confirmation }
  */
 router.patch('/:id/confirm-received', authenticate, authorizeRoles(2, 3), shipmentController.confirmReceived);
+
+router.post('/:id/ghn/quote', adminOrFarmOperator, shipmentController.quoteGhn);
+router.post('/:id/ghn/approve', authenticate, authorizeRoles(2), shipmentController.approveGhn);
+router.post('/:id/ghn/create', adminOrFarmOperator, shipmentController.createGhn);
+router.use('/:id/ghn', (error, req, res, next) => {
+  const safe = error instanceof AppError;
+  if (safe && error.statusCode < 500) return next(error);
+  console.error('GHN shipment request failed', { cause: safe ? error.code : 'GHN_PROCESSING' });
+  return res.status(safe ? error.statusCode : 500).json({
+    message: safe ? error.message : 'GHN shipment request failed',
+    code: safe ? error.code : 'GHN_PROCESSING',
+  });
+});
 
 module.exports = router;
