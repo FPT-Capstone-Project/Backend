@@ -56,7 +56,14 @@ const sessionFields = `
   oi.rental_package_id AS package_id, rp.package_name,
   oi.quantity AS tray_quantity, COALESCE((SELECT it.quantity::int FROM inventory_transactions it
              WHERE it.session_id = s.session_id AND it.transaction_type = 'OUT'
-             ORDER BY it.transaction_id LIMIT 1), oi.quantity * 2) AS spawn_quantity,
+             ORDER BY it.transaction_id LIMIT 1),
+           oi.quantity * COALESCE(
+             (SELECT tr.spawn_count_per_tray FROM tray_reservations tr
+              WHERE tr.order_item_id = oi.order_item_id
+              ORDER BY tr.reservation_id DESC LIMIT 1),
+             (SELECT config.spawn_count_per_tray FROM public.tray_spawn_configs config
+              WHERE config.config_id = 1)
+           )) AS spawn_quantity,
 s.start_at, s.end_at, s.duration_days, s.harvest_date, s.status, s.harvest_status,
   progress.current_stage, progress.progress_percent,
   progress.current_stage AS growth_status,

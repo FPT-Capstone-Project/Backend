@@ -12,6 +12,15 @@ Backend API được xây dựng bằng Node.js, Express và PostgreSQL. Project
 
 PayOS gọi `POST /api/payments/payos/webhook` để cập nhật thanh toán. URL webhook phải là HTTPS public và cần được đăng ký bằng script `npm run payos:confirm-webhook`; app mobile không gọi endpoint webhook này trực tiếp.
 
+## Cấu hình số phôi mỗi khay
+
+Admin (role 1) có thể xem/cập nhật cấu hình áp dụng chung cho tất cả khay:
+
+- `GET /api/tray-spawn-config` — xem `spawn_count_per_tray` hiện tại.
+- `PUT /api/tray-spawn-config` — cập nhật với body `{"spawnCountPerTray": 3}`; giá trị phải là số nguyên dương.
+
+Mặc định là 2 phôi/khay. Reservation lưu lại cấu hình tại thời điểm tạo, nên thay đổi mới chỉ áp dụng cho đơn tạo sau đó và không làm đổi số phôi của reservation/session hiện có. Trên database hiện có, chạy `migrations/048_tray_spawn_configs.sql` trước khi deploy code mới.
+
 ## Socket.IO
 
 Backend dùng Socket.IO trên cùng HTTP server với REST API. Client gửi access token hiện tại trong handshake; server kiểm tra JWT và trạng thái tài khoản trong database, sau đó tự đưa client vào room riêng `user:{userId}`. Client không được tự chọn room.

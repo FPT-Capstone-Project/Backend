@@ -43,6 +43,7 @@ function loadPaymentModel({
       order_item_id: 15,
       quantity: 1,
       spawn_quantity: 2,
+      spawn_count_per_tray: 2,
       status: 'HELD',
       expires_at: new Date(Date.now() + 60_000),
       is_active: true,

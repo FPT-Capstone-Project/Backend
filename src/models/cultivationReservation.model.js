@@ -1,6 +1,5 @@
 const AppError = require('../utils/app-error');
-
-const SPAWN_UNITS_PER_TRAY = 2;
+const traySpawnConfigModel = require('./traySpawnConfig.model');
 
 function toHoldMinutes(value) {
   const minutes = Number(value);
@@ -8,12 +7,16 @@ function toHoldMinutes(value) {
   return Number.isFinite(wholeMinutes) && wholeMinutes > 0 ? wholeMinutes : 15;
 }
 
-function requiredSpawnForTrays(trayQuantity) {
+function requiredSpawnForTrays(trayQuantity, spawnCountPerTray) {
   const quantity = Number(trayQuantity);
   if (!Number.isSafeInteger(quantity) || quantity <= 0) {
     throw new AppError('Tray quantity must be a positive integer', 400);
   }
-  const requiredSpawn = quantity * SPAWN_UNITS_PER_TRAY;
+  const spawnCount = Number(spawnCountPerTray);
+  if (!Number.isSafeInteger(spawnCount) || spawnCount <= 0) {
+    throw new AppError('Spawn count per tray must be a positive integer', 400);
+  }
+  const requiredSpawn = quantity * spawnCount;
   if (!Number.isSafeInteger(requiredSpawn) || requiredSpawn > 2147483647) {
     throw new AppError('Tray quantity is too large', 400);
   }
@@ -40,8 +43,17 @@ async function lockCultivationCapacity(client, {
   orderItemId,
   mushroomTypeId,
   trayQuantity,
-  spawnQuantity = requiredSpawnForTrays(trayQuantity),
+  spawnQuantity,
 }) {
+  let requiredSpawnQuantity = spawnQuantity;
+  if (requiredSpawnQuantity === undefined) {
+    const config = await traySpawnConfigModel.findCurrent(client, true);
+    if (!config) throw new AppError('Tray spawn config not found', 500);
+    requiredSpawnQuantity = requiredSpawnForTrays(
+      trayQuantity,
+      Number(config.spawn_count_per_tray),
+    );
+  }
   // Locks every allocatable tray so concurrent holds cannot both count the same capacity.
   const traysResult = await client.query(
     `SELECT t.tray_id, t.floor_id
@@ -106,7 +118,7 @@ async function lockCultivationCapacity(client, {
     availableTrayQuantity,
     availableSpawnQuantity,
     hasEnoughTrays: availableTrayQuantity >= Number(trayQuantity),
-    hasEnoughSpawn: availableSpawnQuantity >= Number(spawnQuantity),
+    hasEnoughSpawn: availableSpawnQuantity >= Number(requiredSpawnQuantity),
   };
 }
 
@@ -120,7 +132,8 @@ async function assertCultivationCapacity(client, reservation) {
 async function renewReservation(client, {
   orderItemId,
   trayQuantity,
-  spawnQuantity = requiredSpawnForTrays(trayQuantity),
+  spawnQuantity,
+  spawnCountPerTray,
   holdMinutes,
 }) {
   const minutes = toHoldMinutes(holdMinutes);
@@ -128,8 +141,9 @@ async function renewReservation(client, {
     `UPDATE tray_reservations
      SET quantity = $2,
          spawn_quantity = $3,
+         spawn_count_per_tray = $4,
          status = 'HELD',
-         expires_at = CURRENT_TIMESTAMP + ($4 * INTERVAL '1 minute'),
+         expires_at = CURRENT_TIMESTAMP + ($5 * INTERVAL '1 minute'),
          released_at = NULL
      WHERE reservation_id = (
        SELECT reservation_id
@@ -139,25 +153,25 @@ async function renewReservation(client, {
        LIMIT 1
        FOR UPDATE
      )
-     RETURNING reservation_id, order_item_id, quantity, spawn_quantity, status, expires_at`,
-    [orderItemId, trayQuantity, spawnQuantity, minutes],
+     RETURNING reservation_id, order_item_id, quantity, spawn_quantity, spawn_count_per_tray, status, expires_at`,
+    [orderItemId, trayQuantity, spawnQuantity, spawnCountPerTray, minutes],
   );
   if (updatedResult.rows[0]) return updatedResult.rows[0];
 
   const insertedResult = await client.query(
     `INSERT INTO tray_reservations (
-       order_item_id, quantity, spawn_quantity, status, expires_at
+       order_item_id, quantity, spawn_quantity, spawn_count_per_tray, status, expires_at
      )
-     VALUES ($1, $2, $3, 'HELD', CURRENT_TIMESTAMP + ($4 * INTERVAL '1 minute'))
-     RETURNING reservation_id, order_item_id, quantity, spawn_quantity, status, expires_at`,
-    [orderItemId, trayQuantity, spawnQuantity, minutes],
+     VALUES ($1, $2, $3, $4, 'HELD', CURRENT_TIMESTAMP + ($5 * INTERVAL '1 minute'))
+     RETURNING reservation_id, order_item_id, quantity, spawn_quantity, spawn_count_per_tray, status, expires_at`,
+    [orderItemId, trayQuantity, spawnQuantity, spawnCountPerTray, minutes],
   );
   return insertedResult.rows[0];
 }
 
 async function findLatestReservationForUpdate(client, orderItemId) {
   const result = await client.query(
-    `SELECT reservation_id, order_item_id, quantity, spawn_quantity, status, expires_at,
+    `SELECT reservation_id, order_item_id, quantity, spawn_quantity, spawn_count_per_tray, status, expires_at,
             expires_at > CURRENT_TIMESTAMP AS is_active
      FROM tray_reservations
      WHERE order_item_id = $1
@@ -177,7 +191,6 @@ function isActiveReservation(reservation) {
 }
 
 module.exports = {
-  SPAWN_UNITS_PER_TRAY,
   requiredSpawnForTrays,
   insufficientTraysError,
   insufficientSpawnError,

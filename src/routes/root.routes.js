@@ -19,6 +19,7 @@ rootRouter.use('/users', userRoutes);
 rootRouter.use('/mushroom-types', mushroomTypeRoutes);
 rootRouter.use('/mushroom-conditions', mushroomConditionRoutes);
 rootRouter.use('/cultivation-progress-configs', require('./cultivationProgressConfig.routes'));
+rootRouter.use('/tray-spawn-config', require('./traySpawnConfig.routes'));
 rootRouter.use('/rental-packages', rentalPackageRoutes);
 rootRouter.use('/cultivation-rooms', cultivationRoomRoutes);
 rootRouter.use('/cultivation-trays', cultivationTrayRoutes);

@@ -102,12 +102,21 @@ test('creates a session and consumes tray and spawn holds after PayOS payment on
         order_item_id INTEGER NOT NULL,
         quantity INTEGER NOT NULL,
         spawn_quantity INTEGER NOT NULL,
+        spawn_count_per_tray INTEGER NOT NULL DEFAULT 2,
         status VARCHAR NOT NULL DEFAULT 'HELD',
         expires_at TIMESTAMPTZ NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
         released_at TIMESTAMPTZ,
-        CHECK (spawn_quantity = quantity * 2)
+        CHECK (spawn_quantity = quantity * spawn_count_per_tray)
       );
+      CREATE TABLE tray_spawn_configs (
+        config_id SMALLINT PRIMARY KEY DEFAULT 1,
+        spawn_count_per_tray INTEGER NOT NULL DEFAULT 2,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CHECK (config_id = 1),
+        CHECK (spawn_count_per_tray > 0)
+      );
+      INSERT INTO tray_spawn_configs VALUES (1, 2, now());
       CREATE TABLE spawn_inventory (
         inventory_id SERIAL PRIMARY KEY,
         mushroom_type_id INTEGER NOT NULL UNIQUE,

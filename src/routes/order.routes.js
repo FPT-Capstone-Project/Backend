@@ -187,7 +187,7 @@ router.get('/:orderId', authenticate, orderController.getById);
  *   post:
  *     tags: [Orders]
  *     summary: Create a cultivation order for a mushroom type and tray quantity
- *     description: The server automatically selects an ACTIVE package by mushroom growing_days (7-9 days selects 15 days; 10-15 days selects 20 days). Client package IDs are ignored. If multiple packages match, the lowest package_id is used. One ACTIVE floor with an approved matching mushroom profile must have enough AVAILABLE trays with ACTIVE positions in the same floor and room, after unexpired HELD reservations. Capacity is never combined across floors. Each tray requires two spawn units. Reservations are consumed after successful payment; Farm Operator selects physical trays later in WF-03.
+ *     description: The server automatically selects an ACTIVE package by mushroom growing_days (7-9 days selects 15 days; 10-15 days selects 20 days). Client package IDs are ignored. If multiple packages match, the lowest package_id is used. One ACTIVE floor with an approved matching mushroom profile must have enough AVAILABLE trays with ACTIVE positions in the same floor and room, after unexpired HELD reservations. Capacity is never combined across floors. Spawn required per tray follows the global Admin-managed tray spawn config. Reservations are consumed after successful payment; Farm Operator selects physical trays later in WF-03.
  *     security:
  *       - bearerAuth: []
  *     requestBody:

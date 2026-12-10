@@ -10,6 +10,7 @@ const {
   requiredSpawnForTrays,
   toHoldMinutes,
 } = require('./cultivationReservation.model');
+const traySpawnConfigModel = require('./traySpawnConfig.model');
 
 const PAYOS_PAYMENT_METHOD = 'PAYOS';
 const paymentColumns = `
@@ -114,7 +115,13 @@ async function refreshCultivationReservations(client, orderId, holdMinutes) {
 
   let holdExpiresAt = null;
   for (const item of items) {
-    const spawnQuantity = requiredSpawnForTrays(item.quantity);
+    const priorReservation = await findLatestReservationForUpdate(client, item.order_item_id);
+    const config = priorReservation
+      ? { spawn_count_per_tray: priorReservation.spawn_count_per_tray }
+      : await traySpawnConfigModel.findCurrent(client, true);
+    if (!config) throw new AppError('Tray spawn config not found', 500);
+    const spawnCountPerTray = Number(config.spawn_count_per_tray);
+    const spawnQuantity = requiredSpawnForTrays(item.quantity, spawnCountPerTray);
     await assertCultivationCapacity(client, {
       orderItemId: item.order_item_id,
       mushroomTypeId: item.mushroom_type_id,
@@ -125,6 +132,7 @@ async function refreshCultivationReservations(client, orderId, holdMinutes) {
       orderItemId: item.order_item_id,
       trayQuantity: item.quantity,
       spawnQuantity,
+      spawnCountPerTray,
       holdMinutes: toHoldMinutes(holdMinutes),
     });
     holdExpiresAt = earlierDate(holdExpiresAt, reservation.expires_at);
@@ -140,8 +148,11 @@ async function verifyActiveCultivationReservations(client, orderId) {
 
   let holdExpiresAt = null;
   for (const item of items) {
-    const spawnQuantity = requiredSpawnForTrays(item.quantity);
     const reservation = await findLatestReservationForUpdate(client, item.order_item_id);
+    if (!reservation) return null;
+    const spawnCountPerTray = Number(reservation.spawn_count_per_tray);
+    if (!Number.isSafeInteger(spawnCountPerTray) || spawnCountPerTray <= 0) return null;
+    const spawnQuantity = requiredSpawnForTrays(item.quantity, spawnCountPerTray);
     if (!reservation
       || reservation.status !== 'HELD'
       || !isActiveReservation(reservation)
@@ -325,7 +336,12 @@ async function getFulfillmentPlan(client, orderId) {
   const plans = [];
   for (const item of items) {
     let reservation = await findLatestReservationForUpdate(client, item.order_item_id);
-    const spawnQuantity = requiredSpawnForTrays(item.quantity);
+    if (!reservation) return { canFulfill: false, plans: [] };
+    const spawnCountPerTray = Number(reservation.spawn_count_per_tray);
+    if (!Number.isSafeInteger(spawnCountPerTray) || spawnCountPerTray <= 0) {
+      return { canFulfill: false, plans: [] };
+    }
+    const spawnQuantity = requiredSpawnForTrays(item.quantity, spawnCountPerTray);
     if (!reservation
       || !['HELD', 'EXPIRED'].includes(reservation.status)
       || Number(reservation.quantity) !== Number(item.quantity)
