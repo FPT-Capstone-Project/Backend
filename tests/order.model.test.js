@@ -9,6 +9,7 @@ function loadOrderModel({
   heldTrays = 0,
   spawnInventory = 30,
   heldSpawn = 0,
+  spawnCountPerTray = 2,
   readResults = {},
   cancelOrder = { order_id: 11, status: 'PENDING', payment_status: 'UNPAID' },
 } = {}) {
@@ -20,6 +21,9 @@ function loadOrderModel({
       const statement = query.trim().replace(/\s+/g, ' ');
       statements.push({ statement, values });
 
+      if (statement.startsWith('SELECT config_id, spawn_count_per_tray')) {
+        return { rows: [{ config_id: 1, spawn_count_per_tray: spawnCountPerTray }] };
+      }
       if (statement.startsWith('SELECT package_id')) {
         assert.match(statement, /WHERE duration_days = \$1 AND status = 'ACTIVE'/);
         return { rows: packageAvailable ? [{ package_id: 7, package_name: `${values[0]} days`, duration_days: values[0], price: '500000', status: 'ACTIVE' }] : [] };
@@ -113,9 +117,20 @@ test('creates a cultivation item with an automatic package for the mushroom and 
   assert.equal(statements.filter(({ statement }) => statement.startsWith('INSERT INTO order_items')).length, 1);
   const reservationInsert = statements.find(({ statement }) => statement.startsWith('INSERT INTO tray_reservations'));
   assert.ok(reservationInsert);
-  assert.deepEqual(reservationInsert.values.slice(0, 3), [15, 3, 6]);
+  assert.deepEqual(reservationInsert.values.slice(0, 4), [15, 3, 6, 2]);
   assert.ok(statements.some(({ statement }) => statement === 'COMMIT'));
   assert.ok(!statements.some(({ statement }) => statement === 'ROLLBACK'));
+});
+
+test('uses the configured spawn count for each newly created tray reservation', async () => {
+  const { model, statements } = loadOrderModel({ spawnCountPerTray: 4 });
+  await model.createCultivationOrder({
+    userId: 3,
+    mushroomTypeId: 9,
+    quantity: 3,
+  });
+  const reservationInsert = statements.find(({ statement }) => statement.startsWith('INSERT INTO tray_reservations'));
+  assert.deepEqual(reservationInsert.values.slice(0, 4), [15, 3, 12, 4]);
 });
 
 test('rejects orders when selected tray quantity exceeds available trays', async () => {

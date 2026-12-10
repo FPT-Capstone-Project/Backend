@@ -475,18 +475,33 @@ CREATE TABLE public.cultivation_session_trays (
   notes           TEXT
 );
 
+CREATE TABLE public.tray_spawn_configs (
+  config_id SMALLINT PRIMARY KEY DEFAULT 1,
+  spawn_count_per_tray INTEGER NOT NULL DEFAULT 2,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT chk_tray_spawn_config_singleton CHECK (config_id = 1),
+  CONSTRAINT chk_tray_spawn_count CHECK (spawn_count_per_tray > 0)
+);
+
+INSERT INTO public.tray_spawn_configs (config_id, spawn_count_per_tray)
+VALUES (1, 2)
+ON CONFLICT (config_id) DO NOTHING;
+
 CREATE TABLE public.tray_reservations (
   reservation_id SERIAL PRIMARY KEY,
   order_item_id  INTEGER NOT NULL REFERENCES public.order_items(order_item_id),
   quantity       INTEGER NOT NULL CHECK (quantity > 0),
   spawn_quantity INTEGER NOT NULL,
+  spawn_count_per_tray INTEGER NOT NULL DEFAULT 2,
   status         VARCHAR NOT NULL DEFAULT 'HELD'
     CHECK (status IN ('HELD', 'CONSUMED', 'RELEASED', 'EXPIRED')),
   expires_at     TIMESTAMPTZ NOT NULL,
   created_at     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
   released_at    TIMESTAMPTZ,
+  CONSTRAINT chk_tray_reservation_spawn_count CHECK (spawn_count_per_tray > 0),
   CONSTRAINT tray_reservations_spawn_quantity_check
-    CHECK (spawn_quantity = quantity * 2 OR (status = 'CONSUMED' AND spawn_quantity = quantity * 3))
+    CHECK (spawn_quantity = quantity * spawn_count_per_tray
+      OR (status = 'CONSUMED' AND spawn_quantity = quantity * 3))
 );
 
 CREATE TABLE public.harvest_requests (

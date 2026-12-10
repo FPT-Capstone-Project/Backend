@@ -5,7 +5,7 @@ const { assertCultivationCapacity } = require('../src/models/cultivationReservat
 
 test('WF-01 counts valid trays on floor 1 or 3 without mushroom profiles, never combined floors', async () => {
   const db = new PGlite();
-  const request = { orderItemId: 0, mushroomTypeId: 8, trayQuantity: 5 };
+  const request = { orderItemId: 0, mushroomTypeId: 8, trayQuantity: 5, spawnQuantity: 10 };
   try {
     await db.exec(`
       CREATE TABLE cultivation_floors(floor_id INT PRIMARY KEY, room_id INT, status TEXT);
@@ -14,8 +14,10 @@ test('WF-01 counts valid trays on floor 1 or 3 without mushroom profiles, never 
       CREATE TABLE cultivation_session_trays(tray_id INT, status TEXT);
       CREATE TABLE orders(order_id INT, status TEXT, payment_status TEXT);
       CREATE TABLE order_items(order_item_id INT, order_id INT, mushroom_type_id INT);
-      CREATE TABLE tray_reservations(order_item_id INT, quantity INT, spawn_quantity INT, status TEXT, expires_at TIMESTAMPTZ);
+      CREATE TABLE tray_reservations(order_item_id INT, quantity INT, spawn_quantity INT, spawn_count_per_tray INT, status TEXT, expires_at TIMESTAMPTZ);
       CREATE TABLE spawn_inventory(inventory_id INT, mushroom_type_id INT, quantity NUMERIC);
+      CREATE TABLE tray_spawn_configs(config_id SMALLINT PRIMARY KEY, spawn_count_per_tray INT);
+      INSERT INTO tray_spawn_configs VALUES(1,2);
       INSERT INTO cultivation_floors VALUES(1,1,'ACTIVE'),(3,1,'ACTIVE'),(5,1,'ACTIVE');
       INSERT INTO tray_positions SELECT n,CASE WHEN n<=9 THEN 1 ELSE 3 END,1,'ACTIVE' FROM generate_series(1,18) n;
       INSERT INTO cultivation_trays SELECT position_id,floor_id,room_id,position_id,'AVAILABLE' FROM tray_positions;
@@ -39,7 +41,7 @@ test('WF-01 counts valid trays on floor 1 or 3 without mushroom profiles, never 
     await db.exec(`
       INSERT INTO orders VALUES(1,'PENDING','UNPAID');
       INSERT INTO order_items VALUES(1,1,8);
-      INSERT INTO tray_reservations VALUES(1,1,2,'HELD',now()+interval '15 minutes');`);
+      INSERT INTO tray_reservations VALUES(1,1,2,2,'HELD',now()+interval '15 minutes');`);
     await assert.rejects(capacity, { code: 'INSUFFICIENT_TRAYS', message: 'Only 4 cultivation trays are currently available' });
     await db.exec("UPDATE tray_reservations SET expires_at=now()-interval '1 minute'; UPDATE spawn_inventory SET quantity=9");
     await assert.rejects(capacity, { code: 'INSUFFICIENT_SPAWN', statusCode: 409 });

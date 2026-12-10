@@ -174,9 +174,15 @@ async function setupWorkflowDatabase() {
       reservation_id SERIAL PRIMARY KEY,
       order_item_id INTEGER NOT NULL,
       quantity INTEGER NOT NULL,
+      spawn_count_per_tray INTEGER NOT NULL DEFAULT 2,
       status TEXT NOT NULL,
       expires_at TIMESTAMPTZ NOT NULL
     );
+    CREATE TABLE tray_spawn_configs (
+      config_id SMALLINT PRIMARY KEY,
+      spawn_count_per_tray INTEGER NOT NULL
+    );
+    INSERT INTO tray_spawn_configs VALUES (1, 2);
 
     INSERT INTO users (full_name, email) VALUES ('Farm Operator', 'fo@example.test');
     INSERT INTO users (full_name, email) VALUES ('Customer', 'customer@example.test');

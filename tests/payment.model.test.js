@@ -34,6 +34,7 @@ function loadPaymentModel({
   quantity = 2,
   trayCount = 5,
   spawnQuantity = 30,
+  spawnCountPerTray = 2,
   heldTrays = 0,
   heldSpawn = 0,
 } = {}) {
@@ -76,7 +77,8 @@ function loadPaymentModel({
       reservation_id: 31,
       order_item_id: 15,
       quantity,
-      spawn_quantity: quantity * 2,
+      spawn_quantity: quantity * spawnCountPerTray,
+      spawn_count_per_tray: spawnCountPerTray,
       status: 'HELD',
       expires_at: futureDate(),
       is_active: true,
@@ -119,16 +121,18 @@ function loadPaymentModel({
       if (statement.startsWith('UPDATE tray_reservations SET quantity')) {
         state.reservation.quantity = values[1];
         state.reservation.spawn_quantity = values[2];
+        state.reservation.spawn_count_per_tray = values[3];
         state.reservation.status = 'HELD';
-        state.reservation.expires_at = futureDate(values[3]);
+        state.reservation.expires_at = futureDate(values[4]);
         state.reservation.is_active = true;
         return { rows: [state.reservation] };
       }
       if (statement.startsWith('INSERT INTO tray_reservations')) {
         state.reservation.quantity = values[1];
         state.reservation.spawn_quantity = values[2];
+        state.reservation.spawn_count_per_tray = values[3];
         state.reservation.status = 'HELD';
-        state.reservation.expires_at = futureDate(values[3]);
+        state.reservation.expires_at = futureDate(values[4]);
         state.reservation.is_active = true;
         return { rows: [state.reservation] };
       }
@@ -285,7 +289,7 @@ test('creates a whole-VND payment after reserving trays and spawn for the config
   assert.equal(payment.amount, 530000);
   assert.equal(state.order.payment_status, 'PENDING');
   const reservationUpdate = statements.find(({ statement }) => statement.startsWith('UPDATE tray_reservations SET quantity'));
-  assert.deepEqual(reservationUpdate.values.slice(0, 4), [15, 2, 4, 15]);
+  assert.deepEqual(reservationUpdate.values.slice(0, 5), [15, 2, 4, 2, 15]);
   assert.ok(statements.some(({ statement }) => statement.startsWith('SELECT inventory_id, mushroom_type_id, quantity')));
   assert.ok(statements.some(({ statement }) => statement.startsWith('SELECT COALESCE(SUM(tr.spawn_quantity)')));
   assert.ok(payment.expires_at instanceof Date);
@@ -349,6 +353,23 @@ test('fulfills a paid order idempotently, deducts spawn, and records an OUT tran
     payments: [createPayment()],
     quantity: 2,
     spawnQuantity: 12,
+  });
+
+  test('keeps the spawn count captured by an existing reservation when fulfilling payment', async () => {
+    const { model, state, statements } = loadPaymentModel({
+      order: { payment_status: 'PENDING' },
+      payments: [createPayment()],
+      quantity: 2,
+      spawnCountPerTray: 4,
+      spawnQuantity: 12,
+    });
+
+    const paid = await model.markPayosPaymentAsPaid(21, 530000, 'PAYOS-REFERENCE-21');
+
+    assert.equal(paid.status, 'PAID');
+    assert.equal(state.inventory.quantity, '4');
+    const inventoryUpdate = statements.find(({ statement }) => statement.startsWith('UPDATE spawn_inventory'));
+    assert.deepEqual(inventoryUpdate.values, [41, 8]);
   });
 
   const first = await model.markPayosPaymentAsPaid(21, 530000, 'PAYOS-REFERENCE-21');

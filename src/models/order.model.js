@@ -7,6 +7,7 @@ const {
   requiredSpawnForTrays,
   toHoldMinutes,
 } = require('./cultivationReservation.model');
+const traySpawnConfigModel = require('./traySpawnConfig.model');
 
 const itemSummaryJoin = `
      LEFT JOIN LATERAL (
@@ -213,7 +214,10 @@ async function createCultivationOrder({
       throw new AppError(`No active ${durationDays}-day cultivation package is available`, 400);
     }
 
-    const spawnQuantity = requiredSpawnForTrays(quantity);
+    const spawnConfig = await traySpawnConfigModel.findCurrent(client, true);
+    if (!spawnConfig) throw new AppError('Tray spawn config not found', 500);
+    const spawnCountPerTray = Number(spawnConfig.spawn_count_per_tray);
+    const spawnQuantity = requiredSpawnForTrays(quantity, spawnCountPerTray);
     await assertCultivationCapacity(client, {
       orderItemId: 0,
       mushroomTypeId,
@@ -261,6 +265,7 @@ async function createCultivationOrder({
       orderItemId: itemResult.rows[0].order_item_id,
       trayQuantity: quantity,
       spawnQuantity,
+      spawnCountPerTray,
       holdMinutes: toHoldMinutes(holdMinutes),
     });
 
