@@ -163,7 +163,7 @@ router.patch('/:id/status', adminOrFarmOperator, shipmentController.updateStatus
  *   patch:
  *     tags: [Shipments]
  *     summary: Confirm receipt of a shipped cultivation delivery
- *     description: Customers may confirm their own shipment. Farm Operators must set deliveryVerified to true after manually verifying delivery. Confirmation records the user, role, and timestamp.
+ *     description: Customers confirm their own eligible delivery. Farm Operators must set deliveryVerified to true after manual verification. Admins may confirm immediately when the currently linked GHN order reports delivered and must provide a verificationNote. No waiting period applies. The backend records the actor, source, and audit event.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path
@@ -177,14 +177,15 @@ router.patch('/:id/status', adminOrFarmOperator, shipmentController.updateStatus
  *             type: object
  *             properties:
  *               deliveryVerified: { type: boolean, enum: [true], description: Required for Farm Operators }
+ *               verificationNote: { type: string, minLength: 10, maxLength: 1000, description: Required for Admin override, example: 'Verified GHN delivery status and confirmed shipment details with the Farm.' }
  *     responses:
  *       400: { description: Farm Operator verification is missing }
  *       200: { description: Receipt confirmed }
- *       403: { description: Customer or Farm Operator role required }
+ *       403: { description: Customer, Farm Operator or Admin role required }
  *       404: { description: Shipment not found for this customer }
  *       409: { description: Shipment is not eligible for receipt confirmation }
  */
-router.patch('/:id/confirm-received', authenticate, authorizeRoles(2, 3), shipmentController.confirmReceived);
+router.patch('/:id/confirm-received', authenticate, authorizeRoles(1, 2, 3), shipmentController.confirmReceived);
 
 /**
  * @openapi

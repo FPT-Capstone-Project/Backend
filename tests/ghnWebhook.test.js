@@ -178,7 +178,7 @@ test('records carrier delivery separately and preserves customer and Farm receip
   assert.equal(delivered.delivered_at, null);
   assert.equal(delivered.delivery_result, null);
   assert.equal(delivered.confirmed_at, null);
-  await assert.rejects(confirmReceived(1, { role_id: 1, user_id: 8 }), { statusCode: 403 });
+  await assert.rejects(confirmReceived(1, { role_id: 1, user_id: 8 }), { statusCode: 400 });
   await assert.rejects(confirmReceived(1, { role_id: 2, user_id: 8 }), { statusCode: 400 });
   await assert.rejects(confirmReceived(1, { role_id: 3, user_id: 8 }), { statusCode: 404 });
   assert.equal(await post(event('switch_status', 'delivery_fail', 7)), 204);

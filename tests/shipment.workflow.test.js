@@ -62,6 +62,19 @@ async function setupDatabase() {
     'utf8',
   ));
   await db.exec(require('node:fs').readFileSync('migrations/041_decouple_harvest_and_shipment.sql', 'utf8'));
+  await db.exec(`
+    ALTER TABLE shipments ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE shipments ADD COLUMN ghn_order_code TEXT;
+    ALTER TABLE shipments ADD COLUMN ghn_order_state TEXT;
+    ALTER TABLE shipments ADD COLUMN ghn_raw_status TEXT;
+    ALTER TABLE shipments ADD COLUMN ghn_delivery_reported_at TIMESTAMPTZ;
+    CREATE TABLE shipment_events (
+      event_id BIGSERIAL PRIMARY KEY, shipment_id INTEGER, revision INTEGER, actor_user_id INTEGER,
+      event_type TEXT NOT NULL, event_key TEXT NOT NULL UNIQUE, ghn_order_code TEXT,
+      ghn_raw_status TEXT, occurred_at TIMESTAMPTZ, received_at TIMESTAMPTZ DEFAULT NOW(),
+      processed_at TIMESTAMPTZ, payload JSONB NOT NULL
+    );
+  `);
   return db;
 }
 
@@ -342,7 +355,7 @@ test('shipment routes restrict listing and status changes to staff roles', async
       headers: { ...staffHeaders, 'content-type': 'application/json' },
       body: JSON.stringify({ orderId: 23, address: 'Street', recipientName: 'User', recipientPhone: '0900000000' }),
     })).status, 204);
-    for (const [headers, expected] of [[customerHeaders, 200], [staffHeaders, 200], [{ authorization: `Bearer ${token(1)}` }, 403], [{}, 401]]) {
+    for (const [headers, expected] of [[customerHeaders, 200], [staffHeaders, 200], [{ authorization: `Bearer ${token(1)}` }, 200], [{}, 401]]) {
       assert.equal((await fetch(`${baseUrl}/9/confirm-received`, { method: 'PATCH', headers })).status, expected);
     }
     assert.equal((await fetch(`${baseUrl}/9/status`, {
