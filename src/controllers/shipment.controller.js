@@ -36,7 +36,7 @@ async function updateDetails(req, res) {
 
 async function confirmReceived(req, res) {
   const shipment = await shipmentService.confirmReceived(
-    req.params.id, req.user, req.body?.deliveryVerified,
+    req.params.id, req.user, req.body?.deliveryVerified, req.body?.verificationNote,
   );
   const fields = [
     'shipment_id', 'order_id', 'address', 'recipient_name', 'recipient_phone', 'status',

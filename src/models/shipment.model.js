@@ -71,7 +71,25 @@ async function findAllForAdmin() {
             CONCAT('ORD-', sh.order_id) AS order_code,
             u.user_id AS customer_id, u.full_name AS customer_name,
             sh.address, sh.recipient_name, sh.recipient_phone, sh.shipping_fee,
-            sh.carrier, sh.tracking_code, sh.harvest_request_id, sh.status, sh.shipped_at, sh.delivered_at
+            sh.carrier, sh.tracking_code, sh.harvest_request_id, sh.status, sh.shipped_at, sh.delivered_at,
+            sh.confirmed_by, sh.confirmed_by_role_id, sh.confirmed_at,
+            sh.ghn_order_code, sh.ghn_raw_status, sh.ghn_delivery_reported_at,
+            jsonb_build_object('confirmed', sh.confirmed_at IS NOT NULL, 'confirmedBy', sh.confirmed_by,
+              'confirmedAt', sh.confirmed_at, 'confirmationSource', CASE sh.confirmed_by_role_id
+                WHEN 1 THEN 'ADMIN_OVERRIDE' WHEN 2 THEN 'FARM_OPERATOR' WHEN 3 THEN 'CUSTOMER' END) AS "receiptConfirmation",
+            jsonb_build_object('eligible', sh.status IN ('PENDING', 'SHIPPED', 'IN_TRANSIT')
+              AND sh.confirmed_at IS NULL AND sh.ghn_order_code IS NOT NULL
+              AND sh.ghn_order_state = 'CREATED'
+              AND sh.ghn_raw_status = 'delivered' AND sh.ghn_delivery_reported_at IS NOT NULL
+              AND EXISTS (SELECT 1 FROM harvest_requests hr JOIN harvests h USING (harvest_request_id)
+                WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED'),
+              'reason', CASE WHEN sh.confirmed_at IS NOT NULL THEN 'ALREADY_CONFIRMED'
+                WHEN sh.status IN ('CANCELLED', 'RETURNED') THEN 'SHIPMENT_CLOSED'
+                WHEN sh.ghn_order_code IS NULL OR sh.ghn_order_state <> 'CREATED' THEN 'GHN_ORDER_UNVERIFIED'
+                WHEN sh.ghn_raw_status <> 'delivered' OR sh.ghn_raw_status IS NULL THEN 'GHN_NOT_DELIVERED'
+                WHEN sh.ghn_delivery_reported_at IS NULL THEN 'GHN_DELIVERY_UNVERIFIED'
+                ELSE 'GHN_DELIVERED' END,
+              'ghnOrderCode', sh.ghn_order_code, 'ghnDeliveryReportedAt', sh.ghn_delivery_reported_at) AS "adminConfirmation"
      FROM shipments sh
      INNER JOIN orders o ON o.order_id = sh.order_id
      INNER JOIN users u ON u.user_id = o.user_id
@@ -92,7 +110,25 @@ async function findAllForOrder(orderId, actor) {
 
   const result = await pool.query(
     `SELECT shipment_id, order_id, address, recipient_name, recipient_phone,
-            shipping_fee, carrier, tracking_code, harvest_request_id, status, shipped_at, delivered_at
+            shipping_fee, carrier, tracking_code, harvest_request_id, status, shipped_at, delivered_at,
+            confirmed_by, confirmed_by_role_id, confirmed_at, ghn_order_code, ghn_raw_status,
+            ghn_delivery_reported_at,
+            jsonb_build_object('confirmed', confirmed_at IS NOT NULL, 'confirmedBy', confirmed_by,
+              'confirmedAt', confirmed_at, 'confirmationSource', CASE confirmed_by_role_id
+                WHEN 1 THEN 'ADMIN_OVERRIDE' WHEN 2 THEN 'FARM_OPERATOR' WHEN 3 THEN 'CUSTOMER' END) AS "receiptConfirmation",
+            jsonb_build_object('eligible', status IN ('PENDING', 'SHIPPED', 'IN_TRANSIT')
+              AND confirmed_at IS NULL AND ghn_order_code IS NOT NULL
+              AND ghn_order_state = 'CREATED'
+              AND ghn_raw_status = 'delivered' AND ghn_delivery_reported_at IS NOT NULL
+              AND EXISTS (SELECT 1 FROM harvest_requests hr JOIN harvests h USING (harvest_request_id)
+                WHERE hr.harvest_request_id = shipments.harvest_request_id AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED'),
+              'reason', CASE WHEN confirmed_at IS NOT NULL THEN 'ALREADY_CONFIRMED'
+                WHEN status IN ('CANCELLED', 'RETURNED') THEN 'SHIPMENT_CLOSED'
+                WHEN ghn_order_code IS NULL OR ghn_order_state <> 'CREATED' THEN 'GHN_ORDER_UNVERIFIED'
+                WHEN ghn_raw_status <> 'delivered' OR ghn_raw_status IS NULL THEN 'GHN_NOT_DELIVERED'
+                WHEN ghn_delivery_reported_at IS NULL THEN 'GHN_DELIVERY_UNVERIFIED'
+                ELSE 'GHN_DELIVERED' END,
+              'ghnOrderCode', ghn_order_code, 'ghnDeliveryReportedAt', ghn_delivery_reported_at) AS "adminConfirmation"
      FROM shipments
      WHERE order_id = $1
      ORDER BY shipment_id DESC`,
@@ -281,11 +317,15 @@ async function updateStatus(shipmentId, status, actor) {
   }
 }
 
-async function confirmReceived(shipmentId, actor, deliveryVerified) {
+async function confirmReceived(shipmentId, actor, deliveryVerified, verificationNote) {
   const roleId = Number(actor?.role_id);
-  if (![2, 3].includes(roleId)) throw new AppError('Customer or Farm Operator role required', 403);
+  if (![1, 2, 3].includes(roleId)) throw new AppError('Admin, Customer or Farm Operator role required', 403);
   if (roleId === 2 && deliveryVerified !== true) {
     throw new AppError('Farm Operator must manually verify delivery before confirming receipt', 400);
+  }
+  if (roleId === 1 && (typeof verificationNote !== 'string'
+    || verificationNote.trim().length < 10 || verificationNote.trim().length > 1000)) {
+    throw new AppError('Admin verificationNote must be between 10 and 1000 characters', 400);
   }
 
   const client = await pool.connect();
@@ -299,12 +339,15 @@ async function confirmReceived(shipmentId, actor, deliveryVerified) {
        LEFT JOIN harvest_requests hr ON hr.harvest_request_id = sh.harvest_request_id
          AND hr.session_id = s.session_id
        LEFT JOIN harvests h ON h.harvest_request_id = hr.harvest_request_id AND h.session_id = s.session_id
-       WHERE sh.shipment_id = $1 AND ($2::integer = 2 OR o.user_id = $3)
+       WHERE sh.shipment_id = $1 AND ($2::integer IN (1, 2) OR o.user_id = $3)
        FOR UPDATE OF sh`,
       [shipmentId, roleId, actor.user_id],
     );
     const shipment = current.rows[0];
     if (!shipment) throw new AppError('Shipment not found', 404);
+    if (shipment.confirmed_at || ['CANCELLED', 'RETURNED', 'DELIVERED'].includes(shipment.status)) {
+      throw new AppError('Shipment receipt has already been confirmed or shipment is closed', 409);
+    }
     if (shipment.harvest_method !== 'DELIVERY' || shipment.harvest_status !== 'COMPLETED') {
       throw new AppError('Shipment must be linked to a completed delivery harvest', 409);
     }
@@ -323,6 +366,19 @@ async function confirmReceived(shipmentId, actor, deliveryVerified) {
     } else if (shipment.status !== 'SHIPPED' || hasOpenGhnOrder(shipment)) {
       throw new AppError('Only shipped harvest shipments can be confirmed', 409);
     }
+    if (roleId === 1 && (!shipment.ghn_order_code || shipment.ghn_raw_status !== 'delivered'
+      || !shipment.ghn_delivery_reported_at)) {
+      throw new AppError('Admin confirmation requires the current linked GHN order to be delivered', 409);
+    }
+    await client.query(
+      `INSERT INTO shipment_events (shipment_id, revision, actor_user_id, event_type, event_key,
+         ghn_order_code, ghn_raw_status, occurred_at, processed_at, payload)
+       VALUES ($1, $2, $3, 'RECEIPT_CONFIRMED', $4, $5, $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, $7::jsonb)`,
+      [shipmentId, shipment.revision ?? 1, actor.user_id, 'receipt-confirmed:' + shipmentId,
+        shipment.ghn_order_code ?? null, shipment.ghn_raw_status ?? null,
+        { source: roleId === 1 ? 'ADMIN_OVERRIDE' : roleId === 2 ? 'FARM_OPERATOR' : 'CUSTOMER',
+          verification_note: roleId === 1 ? verificationNote.trim() : null }],
+    );
     const result = await setStatus(client, shipmentId, 'DELIVERED', actor);
     await client.query('COMMIT');
     return result;

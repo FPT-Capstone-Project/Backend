@@ -161,8 +161,8 @@ async function updateShipmentStatus(shipmentId, status, deliveredAt, actor) {
   return shipmentModel.updateStatus(parseId(shipmentId, 'shipmentId'), parsedStatus, actor);
 }
 
-async function confirmReceived(shipmentId, actor, deliveryVerified) {
-  return shipmentModel.confirmReceived(parseId(shipmentId, 'shipmentId'), actor, deliveryVerified);
+async function confirmReceived(shipmentId, actor, deliveryVerified, verificationNote) {
+  return shipmentModel.confirmReceived(parseId(shipmentId, 'shipmentId'), actor, deliveryVerified, verificationNote);
 }
 
 async function updateShipmentDetails(shipmentId, payload = {}, actor) {
