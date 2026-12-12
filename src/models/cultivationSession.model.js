@@ -364,7 +364,7 @@ async function lockLatestProgress(client, sessionId) {
   return result.rows[0] || null;
 }
 
-async function assignTraysForAdmin(sessionId, data) {
+async function assignTraysForAdmin(sessionId, data, inspectedBy) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -502,6 +502,17 @@ async function assignTraysForAdmin(sessionId, data) {
         floor_id: floor.floor_id,
         floor_name: floor.floor_name,
       });
+      await client.query(
+        `INSERT INTO cultivation_inspections (
+           session_tray_id, inspected_by, growth_status, notes, source
+         )
+         VALUES ($1, $2, 'FRUITING_INITIATION', $3, 'AUTO')`,
+        [
+          assignment.rows[0].session_tray_id,
+          inspectedBy ?? session.user_id,
+          'Initial report created after tray assignment',
+        ],
+      );
     }
 
     const started = await client.query(

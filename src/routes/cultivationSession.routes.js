@@ -113,7 +113,7 @@ router.get('/admin/:sessionId', adminOrFarmOperator, cultivationSessionControlle
  *   post:
  *     tags: [Cultivation Sessions]
  *     summary: Assign selected floor and trays to a ready cultivation session
- *     description: Submit floorId and trayIds explicitly. The Farm Operator determines cultivation suitability. All selected trays must belong to the ACTIVE floor with ACTIVE positions in the same room. Atomic assignment requires READY_FOR_CULTIVATION and exactly tray_quantity trays. Success starts CULTIVATING with initial progress at 0 percent.
+ *     description: Submit floorId and trayIds explicitly. The Farm Operator determines cultivation suitability. All selected trays must belong to the ACTIVE floor with ACTIVE positions in the same room. Atomic assignment requires READY_FOR_CULTIVATION and exactly tray_quantity trays. Success starts CULTIVATING, creates session progress at FRUITING_INITIATION, and creates one initial inspection report with growth_status FRUITING_INITIATION for every assigned tray.
  *     security:
  *       - bearerAuth: []
  *     parameters:

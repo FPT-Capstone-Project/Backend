@@ -689,13 +689,111 @@ async function assignConsultation(consultationId, expertId) {
   }
 }
 
+function normalizeKnowledgeText(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function knowledgeTextTokens(value) {
+  return new Set(normalizeKnowledgeText(value).split(' ').filter(Boolean));
+}
+
+function knowledgeTextSimilarity(left, right) {
+  const normalizedLeft = normalizeKnowledgeText(left);
+  const normalizedRight = normalizeKnowledgeText(right);
+  if (!normalizedLeft || !normalizedRight) return 0;
+  if (normalizedLeft === normalizedRight) return 1;
+  if (normalizedLeft.includes(normalizedRight) || normalizedRight.includes(normalizedLeft)) return 0.85;
+
+  const leftTokens = knowledgeTextTokens(normalizedLeft);
+  const rightTokens = knowledgeTextTokens(normalizedRight);
+  const intersection = [...leftTokens].filter((token) => rightTokens.has(token)).length;
+  const union = new Set([...leftTokens, ...rightTokens]).size;
+  return union ? intersection / union : 0;
+}
+
+function knowledgeKeywordSimilarity(issueText, keywords) {
+  const issueTokens = knowledgeTextTokens(issueText);
+  const keywordTokens = new Set(
+    (Array.isArray(keywords) ? keywords : [])
+      .flatMap((keyword) => [...knowledgeTextTokens(keyword)]),
+  );
+  if (!issueTokens.size || !keywordTokens.size) return 0;
+  return [...issueTokens].filter((token) => keywordTokens.has(token)).length / keywordTokens.size;
+}
+
+function knowledgeHasKeywordMatch(issueText, keywords) {
+  const normalizedIssueText = normalizeKnowledgeText(issueText);
+  if (!normalizedIssueText) return false;
+  return (Array.isArray(keywords) ? keywords : []).some((keyword) => {
+    const normalizedKeyword = normalizeKnowledgeText(keyword);
+    return normalizedKeyword !== '' && normalizedIssueText.includes(normalizedKeyword);
+  });
+}
+
+function knowledgeMatchScore(issue, knowledge) {
+  const problemText = [
+    issue.title,
+    issue.description,
+    readConversation(issue).question,
+  ].filter(Boolean).join(' ');
+  const issueText = [
+    issue.issue_type,
+    issue.title,
+    issue.description,
+    readConversation(issue).question,
+  ].filter(Boolean).join(' ');
+  const knowledgeText = [
+    knowledge.issue_type,
+    knowledge.problem_title,
+    knowledge.problem_description,
+    ...(knowledge.keywords || []),
+  ].filter(Boolean).join(' ');
+  const issueTypeSimilarity = knowledgeTextSimilarity(issue.issue_type, knowledge.issue_type);
+  const titleSimilarity = knowledgeTextSimilarity(issue.title, knowledge.problem_title);
+  const descriptionSimilarity = knowledgeTextSimilarity(issue.description, knowledge.problem_description);
+  const combinedSimilarity = knowledgeTextSimilarity(issueText, knowledgeText);
+  const keywordSimilarity = knowledgeKeywordSimilarity(issueText, knowledge.keywords);
+
+  const score = (
+    issueTypeSimilarity * 0.25
+    + titleSimilarity * 0.35
+    + descriptionSimilarity * 0.20
+    + combinedSimilarity * 0.10
+    + keywordSimilarity * 0.10
+  );
+  const exactTitleMatch = normalizeKnowledgeText(issue.title) === normalizeKnowledgeText(knowledge.problem_title)
+    && normalizeKnowledgeText(issue.title) !== '';
+  const exactKeywordMatch = knowledgeHasKeywordMatch(problemText, knowledge.keywords);
+  return exactTitleMatch || exactKeywordMatch ? Math.max(score, 0.45) : score;
+}
+
+async function findKnowledgeSolution(client, issue) {
+  const result = await client.query(
+    `SELECT knowledge_id, issue_type, problem_title, problem_description,
+            keywords, solution
+     FROM cultivation_knowledge_base
+     WHERE approval_status = 'APPROVED' AND is_active = TRUE`,
+  );
+  const matches = result.rows
+    .map((knowledge) => ({ knowledge, score: knowledgeMatchScore(issue, knowledge) }))
+    .filter(({ score }) => score >= 0.45)
+    .sort((left, right) => right.score - left.score);
+  return matches[0] || null;
+}
+
 async function respondToConsultation(consultationId, response, actorId) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const result = await client.query(
       `SELECT ec.*,
-              ec.expert_id, ci.reported_by, ci.title, ci.status AS issue_status
+             ec.expert_id, ci.reported_by, ci.title, ci.description,
+             ci.issue_type, ci.status AS issue_status
        FROM expert_consultations ec
        INNER JOIN cultivation_issues ci ON ci.issue_id = ec.issue_id
        WHERE ec.consultation_id = $1
@@ -714,40 +812,67 @@ async function respondToConsultation(consultationId, response, actorId) {
     if (!canRespond) {
       throw new AppError('Consultation is not open for a response', 409);
     }
-    if (!response.needsMoreInfo && !response.solution) {
-      throw new AppError('solution is required when providing a treatment plan', 400);
+    let knowledgeMatch = null;
+    let solution = response.solution;
+    if (!response.needsMoreInfo) {
+      knowledgeMatch = await findKnowledgeSolution(client, consultation);
+      solution = knowledgeMatch?.knowledge.solution ?? solution;
+      if (!solution) {
+        throw new AppError('solution is required when no approved knowledge-base solution matches', 400);
+      }
     }
     await appendConversationMessage(client, consultation,
-      [response.diagnosis, response.needsMoreInfo ? null : response.solution].filter(Boolean).join('\n\n'), actorId);
-    const nextStatus = response.needsMoreInfo ? 'IN_PROGRESS' : 'ANSWERED';
+      [response.diagnosis, response.needsMoreInfo ? null : solution].filter(Boolean).join('\n\n'), actorId);
+    const nextStatus = response.needsMoreInfo ? 'IN_PROGRESS' : 'CLOSED';
     const updated = await client.query(
       `UPDATE expert_consultations
        SET diagnosis = $2, solution = $3, expert_id = $4,
-           status = $5, responded_at = now()
+           status = $5, responded_at = now(),
+           closed_at = CASE WHEN $7 THEN now() ELSE NULL END,
+           knowledge_id = $6
        WHERE consultation_id = $1 RETURNING *`,
       [
         consultationId,
         response.diagnosis,
-        response.needsMoreInfo ? null : response.solution,
+        response.needsMoreInfo ? null : solution,
         actorId,
         nextStatus,
+        response.needsMoreInfo ? null : knowledgeMatch?.knowledge.knowledge_id ?? null,
+        !response.needsMoreInfo,
       ],
     );
-    await client.query(
+    const updatedIssue = await client.query(
       `UPDATE cultivation_issues
-       SET status = $2
-       WHERE issue_id = $1`,
+       SET status = $2,
+           resolved_at = CASE WHEN $3 THEN now() ELSE NULL END,
+           resolved_by = CASE WHEN $3 THEN $4::integer ELSE NULL END
+       WHERE issue_id = $1
+       RETURNING *`,
       [
         consultation.issue_id,
-        response.needsMoreInfo ? 'WAITING_EXPERT' : 'IN_PROGRESS',
+        response.needsMoreInfo ? 'WAITING_EXPERT' : 'RESOLVED',
+        !response.needsMoreInfo,
+        response.needsMoreInfo ? null : actorId,
       ],
     );
+    let completionReview = null;
+    if (!response.needsMoreInfo) {
+      const reviewResult = await client.query(
+        `INSERT INTO expert_treatment_reviews (
+           issue_id, treatment_log_id, reviewed_by, review_result, review_comment
+         )
+         VALUES ($1, NULL, $2, 'RESOLVED', NULL)
+         RETURNING *`,
+        [consultation.issue_id, actorId],
+      );
+      completionReview = reviewResult.rows[0];
+    }
     const notificationTitle = response.needsMoreInfo
       ? 'Chuyên gia cần thêm thông tin'
-      : 'Chuyên gia đã gửi chẩn đoán';
+      : 'Sự cố đã được giải quyết';
     const notificationMessage = response.needsMoreInfo
       ? response.diagnosis
-      : `Chuyên gia đã gửi chẩn đoán và hướng xử lý cho sự cố “${consultation.title}”.`;
+      : `Chuyên gia đã đưa ra giải pháp và xác nhận sự cố #${consultation.issue_id} đã được giải quyết.`;
     await client.query(
       `INSERT INTO notifications (
          user_id, notification_type, title, message, created_by, reference_type, reference_id
@@ -762,8 +887,15 @@ async function respondToConsultation(consultationId, response, actorId) {
       ],
     );
     await client.query('COMMIT');
-    publishConsultationUpdate(consultationId, 'RESPONDED');
-    return publicConsultation(updated.rows[0]);
+    publishConsultationUpdate(consultationId, response.needsMoreInfo ? 'RESPONDED' : 'CLOSED');
+    return response.needsMoreInfo
+      ? publicConsultation(updated.rows[0])
+      : {
+          ...publicConsultation(updated.rows[0]),
+          issue_status: updatedIssue.rows[0].status,
+          issue_resolved_at: updatedIssue.rows[0].resolved_at,
+          completion_review: completionReview,
+        };
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
