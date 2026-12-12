@@ -32,6 +32,21 @@ test('room setup claims an unassigned master and scopes each new floor to its ma
     assert.equal((await service.map(null, { ...nextFloor, master_id: floor.master_id })).master_id, floor.master_id);
     await assert.rejects(service.createRoom({ masterId: 'legacy', room_name: 'Duplicate' }), { statusCode: 409 });
     assert.equal(await repo.one("SELECT 1 FROM cultivation_rooms WHERE room_code='legacy'"), undefined);
+    repo.lockFloor = (id, work) => work(); // PGlite uses one connection.
+    await assert.rejects(service.deleteRoom(other.room_id), { statusCode: 409 });
+    await repo.rows('UPDATE cultivation_floors SET total_rows=1,total_columns=1 WHERE floor_id=$1', [otherFloor.floor_id]);
+    await service.generateTrays(otherFloor.floor_id);
+    await assert.rejects(service.deleteFloor(otherFloor.floor_id), { statusCode: 409 });
+    await service.deleteTrays(otherFloor.floor_id);
+    await service.deleteFloor(otherFloor.floor_id);
+    await assert.rejects(service.deleteFloor(otherFloor.floor_id), { statusCode: 404 });
+    await repo.rows("INSERT INTO cultivation_trays(room_id,tray_code) VALUES($1,'loose')", [other.room_id]);
+    await assert.rejects(service.deleteRoom(other.room_id), { statusCode: 409 });
+    assert.equal((await repo.one('SELECT cultivation_room_id FROM iot_masters WHERE id=$1', [otherFloor.master_id])).cultivation_room_id, other.room_id);
+    await repo.rows("DELETE FROM cultivation_trays WHERE tray_code='loose'");
+    await service.deleteRoom(other.room_id);
+    assert.equal((await repo.one('SELECT cultivation_room_id FROM iot_masters WHERE id=$1', [otherFloor.master_id])).cultivation_room_id, null);
+    await assert.rejects(service.deleteRoom(other.room_id), { statusCode: 404 });
   } finally {
     await db.close();
   }

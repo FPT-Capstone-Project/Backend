@@ -130,6 +130,40 @@ function createService(repo=repository, publisher=mqtt, command=(...args)=>requi
  const api={
   fan,
   list:()=>repo.list(),
+  async deleteFloor(value) {
+   const id=positive(value);
+   return repo.lockFloor(id,()=>repo.transaction(async()=>{
+    const floor=await repo.one('SELECT floor_id,room_id FROM cultivation_floors WHERE floor_id=$1 FOR UPDATE',[id]);
+    if(!floor)throw new AppError('Không tìm thấy tầng trồng',404);
+    await editable(id);
+    try {
+     await repo.rows('DELETE FROM tray_positions WHERE floor_id=$1',[id]);
+     await repo.rows('DELETE FROM cultivation_floors WHERE floor_id=$1',[id]);
+    } catch(error) {
+     if(error.code==='23503')throw new AppError('Tầng còn khay, cấu hình hoặc dữ liệu liên kết nên chưa thể xóa',409);
+     throw error;
+    }
+    return floor;
+   }));
+  },
+  async deleteRoom(value) {
+   const id=positive(value,'roomId');
+   return repo.transaction(async()=>{
+    const room=await repo.one('SELECT room_id FROM cultivation_rooms WHERE room_id=$1 FOR UPDATE',[id]);
+    if(!room)throw new AppError('Không tìm thấy phòng trồng',404);
+    if(await repo.one('SELECT 1 FROM cultivation_floors WHERE room_id=$1 LIMIT 1',[id]))
+     throw new AppError('Cần xóa hết tầng trước khi xóa phòng',409);
+    await repo.rows(`UPDATE iot_masters SET cultivation_room_id=NULL,light_ssr_channel=NULL,updated_at=now()
+     WHERE cultivation_room_id=$1`,[id]);
+    try {
+     await repo.rows('DELETE FROM cultivation_rooms WHERE room_id=$1',[id]);
+    } catch(error) {
+     if(error.code==='23503')throw new AppError('Phòng còn dữ liệu liên kết nên chưa thể xóa',409);
+     throw error;
+    }
+    return room;
+   });
+  },
   async createRoom(body) {
    const masterId=protocol.masterId(body?.masterId);
    if(Object.keys(body).some(key=>!['masterId','room_name'].includes(key)) ||
