@@ -10,6 +10,7 @@ function handler(fn,status=200) {
  };
 }
 module.exports={
+ createRoom:handler(r=>service.createRoom(r.body),201),
  list:handler(()=>service.list()),
  configureFan:handler(r=>service.configureFan(r.params.floorId,r.body)),
  create:handler(r=>service.map(null,r.body),201),

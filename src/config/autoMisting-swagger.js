@@ -53,7 +53,19 @@ function add(path,method,summary,schema,description='') {
  paths[path]={...paths[path],[method]:operation};
 }
 const base='/api/iot/floors',floor=base+'/{floorId}',auto=floor+'/auto-control';
-add(base,'get','List floor mappings');add(base,'post','Create floor mapping',mapping,'Master must already belong to this room. No inferred node/floor assignments.');
+const rooms='/api/iot/rooms';
+const masterIdSchema={type:'string',pattern:'^[A-Za-z0-9_-]{1,64}$'};
+add(rooms,'post','Create a cultivation room and register its master',{
+ type:'object',additionalProperties:false,required:['masterId','room_name'],
+ properties:{masterId:masterIdSchema,room_name:{type:'string',minLength:1,maxLength:200}}
+},'Uses masterId as room_code. An existing unassigned master can be used.');
+delete paths[rooms].post.responses[200];
+paths[rooms].post.responses[201]={description:'Created room in data, including room_id, room_code, room_name and masterId.'};
+add(base,'get','List floor mappings');
+add(base,'post','Create a floor in a room',{...mapping,required:mapping.required.filter(key=>key!=='master_id')},
+ 'The server uses the master assigned to room_id. Supply master_id when the room has multiple masters. node_address is the node address on that master.');
+paths[base].post.responses[404]={description:'Room not found'};
+paths[base].post.responses[409]={description:'Missing or ambiguous master assignment, master belongs to another room, or floor mapping conflict'};
 add(floor,'put','Replace floor mapping',mapping,'Stop and resolve OFF first. Channels and nodes are unique per master.');
 add(floor+'/trays/generate','post','Generate trays from floor rows and columns',null,
  'No body required. Uses saved total_rows and total_columns (maximum 10000 trays). Coordinates start at 1. Creates ACTIVE positions and AVAILABLE trays with codes ROOM{roomId}-F{floorNumber}-R{row}-C{column}; the room prefix prevents conflicts between rooms. Existing trays are preserved; repeated calls fill missing positions only. Returns floor_id, total_rows, total_columns, created_count, total and trays ordered by row_number and column_number. Stop AUTO and resolve OFF first. Conflicting positions or trays without positions return 409. All writes are atomic.');
