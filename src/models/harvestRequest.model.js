@@ -1,7 +1,8 @@
 const pool = require('../config/db');
-const { changeHarvestShipment, validateHarvestRecipient } = require('./shipment.model');
+const { changeHarvestShipment } = require('./shipment.model');
 const AppError = require('../utils/app-error');
 const { getConfiguredProgressPercentForStage } = require('../utils/cultivation-progress-percent');
+const { resolveDeliverySnapshot } = require('../services/deliveryAddress.service');
 
 function isStaff(actor) {
   return [1, 2].includes(Number(actor?.role_id));
@@ -134,9 +135,10 @@ async function lockRequest(client, harvestRequestId) {
   const result = await client.query(
     `SELECT hr.harvest_request_id, hr.session_id, hr.harvest_method,
             hr.scheduled_at, hr.status, hr.customer_note, hr.confirmed_at, hr.confirmed_by,
-            hr.completed_at, hr.delivery_address, s.status AS session_status, s.harvest_status, s.harvest_ready_at,
+            hr.completed_at, hr.delivery_address, hr.delivery_address_snapshot,
+            s.status AS session_status, s.harvest_status, s.harvest_ready_at,
             oi.order_id, o.user_id AS customer_id,
-            u.full_name AS customer_name, u.phone AS customer_phone,
+            u.full_name AS customer_name, u.phone AS customer_phone, u.delivery_address_details,
             h.status AS harvest_record_status, h.harvest_request_id AS linked_request_id,
             (h.total_weight_kg IS NOT NULL AND h.usable_weight_kg IS NOT NULL
               AND h.rejected_weight_kg IS NOT NULL) AS yield_recorded
@@ -152,24 +154,14 @@ async function lockRequest(client, harvestRequestId) {
   return result.rows[0] || null;
 }
 
-async function resolveDeliveryAddress(client, data, customerId) {
-  if (data.harvestMethod !== 'DELIVERY') return null;
-  if (data.deliveryAddress?.trim()) return data.deliveryAddress.trim();
-  const result = await client.query('SELECT address FROM users WHERE user_id = $1', [customerId]);
-  const address = result.rows[0]?.address?.trim();
-  if (!address) {
-    throw new AppError('deliveryAddress is required when the customer profile has no address', 400);
-  }
-  return address;
-}
-
 async function create(sessionId, data, actor) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const sessionResult = await client.query(
        `SELECT s.session_id, s.status, s.harvest_status, s.harvest_ready_at,
-               o.status AS order_status, o.user_id AS customer_id, u.phone AS customer_phone
+               o.status AS order_status, o.user_id AS customer_id,
+               u.full_name AS customer_name, u.phone AS customer_phone, u.delivery_address_details
        FROM cultivation_sessions s
        INNER JOIN order_items oi ON oi.order_item_id = s.order_item_id
        INNER JOIN orders o ON o.order_id = oi.order_id
@@ -190,18 +182,13 @@ async function create(sessionId, data, actor) {
     if (data.harvestMethod === 'PICKUP') {
       assertCustomerPickupSchedule(data.scheduledAt, session.harvest_ready_at);
     }
-    if (data.harvestMethod === 'DELIVERY' && !data.deliveryAddress?.trim()) {
-      throw new AppError('deliveryAddress is required for DELIVERY', 400);
-    }
-    if (data.harvestMethod === 'DELIVERY' && !session.customer_phone?.trim()) {
-      throw new AppError('Customer profile phone is required for delivery', 400);
-    }
-    const deliveryAddress = data.harvestMethod === 'DELIVERY' ? data.deliveryAddress : null;
+    const snapshot = data.harvestMethod === 'DELIVERY'
+      ? await resolveDeliverySnapshot(session, data.alternateDeliveryAddress) : null;
     const result = await client.query(
       `INSERT INTO harvest_requests (
-         session_id, harvest_method, scheduled_at, status, customer_note, delivery_address
+         session_id, harvest_method, scheduled_at, status, customer_note, delivery_address, delivery_address_snapshot
        )
-       VALUES ($1, $2, $3, $4, $5, $6)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING *`,
       [
         sessionId,
@@ -209,7 +196,8 @@ async function create(sessionId, data, actor) {
         data.scheduledAt ?? null,
         data.harvestMethod === 'PICKUP' ? 'SCHEDULED' : 'PENDING',
         data.customerNote ?? null,
-        deliveryAddress,
+        snapshot?.fullAddress ?? null,
+        snapshot,
       ],
     );
     await notifyReceivingMethod(
@@ -273,18 +261,28 @@ async function update(harvestRequestId, data, actor) {
       }))) {
         throw new AppError('Receiving method can no longer be changed for this cultivation session', 409);
       }
-      if (!isStaff(actor) && !methodChanged) assertCustomerCanChangeMethod(request.harvest_ready_at);
+      if (!isStaff(actor) && !methodChanged && data.harvestMethod === 'PICKUP') {
+        assertCustomerCanChangeMethod(request.harvest_ready_at);
+      }
     } else if (!methodChanged) {
       throw new AppError('The completed harvest request already uses this fulfillment method', 409);
     }
     if (data.harvestMethod === 'PICKUP') {
       assertCustomerPickupSchedule(data.scheduledAt, request.harvest_ready_at);
-    } else {
-      validateHarvestRecipient(request);
     }
-    const deliveryAddress = await resolveDeliveryAddress(client, data, request.customer_id);
-    if (methodChanged) {
-      await changeHarvestShipment(client, { ...request, delivery_address: deliveryAddress }, data.harvestMethod, completed, actor);
+    if (isStaff(actor) && data.alternateDeliveryAddress !== undefined) {
+      throw new AppError('Only the customer can set an alternate delivery address', 403);
+    }
+    let snapshot = completed ? request.delivery_address_snapshot : null;
+    if (data.harvestMethod === 'DELIVERY') {
+      snapshot = isStaff(actor) && !methodChanged ? request.delivery_address_snapshot
+        : snapshot ?? await resolveDeliverySnapshot(request, data.alternateDeliveryAddress);
+    }
+    const deliveryAddress = data.harvestMethod === 'DELIVERY'
+      ? (snapshot?.fullAddress ?? request.delivery_address) : null;
+    if (methodChanged || (data.harvestMethod === 'DELIVERY' && !isStaff(actor))) {
+      await changeHarvestShipment(client, { ...request, delivery_address: deliveryAddress,
+        delivery_address_snapshot: snapshot }, data.harvestMethod, completed, actor);
     }
     const result = await client.query(
       `UPDATE harvest_requests
@@ -292,7 +290,8 @@ async function update(harvestRequestId, data, actor) {
            scheduled_at = $3,
            status = $4,
            customer_note = COALESCE($5, customer_note),
-           delivery_address = $6
+           delivery_address = $6,
+           delivery_address_snapshot = $7
        WHERE harvest_request_id = $1
        RETURNING *`,
       [
@@ -302,6 +301,7 @@ async function update(harvestRequestId, data, actor) {
         completed ? request.status : (data.harvestMethod === 'PICKUP' ? 'SCHEDULED' : 'PENDING'),
         data.customerNote,
         deliveryAddress,
+        snapshot,
       ],
     );
     const previousScheduledAt = request.scheduled_at

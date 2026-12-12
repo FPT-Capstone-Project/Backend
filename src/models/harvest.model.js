@@ -70,13 +70,17 @@ async function create(sessionId, data, harvestedBy) {
     }
 
     const activeRequest = await client.query(
-      `SELECT harvest_request_id, harvest_method, scheduled_at, delivery_address
+      `SELECT harvest_request_id, harvest_method, scheduled_at, delivery_address, delivery_address_snapshot
        FROM harvest_requests WHERE session_id = $1 AND status NOT IN ('COMPLETED', 'CANCELLED')`,
       [sessionId],
     );
     const request = activeRequest.rows[0];
     if (!request || (request.harvest_method === 'PICKUP' && !request.scheduled_at)) {
       throw new AppError('Choose a receiving method and schedule pickup before harvesting', 409);
+    }
+    if (request.harvest_method === 'DELIVERY' && !request.delivery_address_snapshot) {
+      throw new AppError('The customer must update the delivery address before recording this harvest', 422,
+        'GHN_ADDRESS_SNAPSHOT_REQUIRED');
     }
     if (previousHarvest?.harvest_request_id
       && previousHarvest.harvest_request_id !== request.harvest_request_id) {

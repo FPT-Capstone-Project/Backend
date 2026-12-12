@@ -17,7 +17,8 @@ async function setupDatabase() {
     );
     CREATE TABLE order_items (order_item_id INTEGER PRIMARY KEY, order_id INTEGER);
     CREATE TABLE cultivation_sessions (session_id INTEGER PRIMARY KEY, order_item_id INTEGER, order_id INTEGER UNIQUE, status TEXT, harvest_status TEXT, end_at TIMESTAMPTZ);
-    CREATE TABLE harvests (session_id INTEGER, harvest_request_id INTEGER, status TEXT, updated_at TIMESTAMPTZ);
+    CREATE TABLE harvests (session_id INTEGER, harvest_request_id INTEGER, status TEXT, updated_at TIMESTAMPTZ,
+      harvested_by INTEGER, usable_weight_kg NUMERIC);
     CREATE TABLE cultivation_trays (tray_id INTEGER, status TEXT);
     CREATE TABLE cultivation_session_trays (session_id INTEGER, tray_id INTEGER, status TEXT, notes TEXT);
     CREATE TABLE harvest_requests (harvest_request_id INTEGER PRIMARY KEY, session_id INTEGER, harvest_method TEXT, status TEXT, completed_at TIMESTAMPTZ, confirmed_at TIMESTAMPTZ);

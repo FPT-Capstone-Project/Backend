@@ -36,7 +36,7 @@ async function findByEmail(email) {
 
 async function findById(userId) {
   const result = await pool.query(
-    `SELECT ${publicUserColumns} FROM users WHERE user_id = $1 LIMIT 1`,
+    `SELECT ${publicUserColumns}, delivery_address_details FROM users WHERE user_id = $1 LIMIT 1`,
     [userId],
   );
   return result.rows[0] || null;
@@ -119,12 +119,12 @@ async function updateRoleById(userId, roleId) {
 }
 
 async function updateProfileById(userId, profile) {
-  const columns = { fullName: 'full_name', phone: 'phone', address: 'address' };
+  const columns = { fullName: 'full_name', phone: 'phone', address: 'address', deliveryAddressDetails: 'delivery_address_details' };
   const fields = Object.keys(columns).filter((field) => Object.hasOwn(profile, field));
   const assignments = fields.map((field, index) => `${columns[field]} = $${index + 2}`);
   const result = await pool.query(
     `UPDATE users SET ${assignments.join(', ')}, updated_at = NOW()
-     WHERE user_id = $1 RETURNING ${publicUserColumns}`,
+     WHERE user_id = $1 RETURNING ${publicUserColumns}, delivery_address_details`,
     [userId, ...fields.map((field) => profile[field])],
   );
   return result.rows[0] || null;

@@ -177,7 +177,8 @@ test('Swagger exposes the four fulfillment switch examples for PATCH', () => {
     assert.ok(example.value.customerNote);
     if (key.endsWith('ToDelivery')) {
       assert.equal(example.value.harvestMethod, 'DELIVERY');
-      assert.equal(example.value.deliveryAddress, '123 Nguyen Trai, District 5, Ho Chi Minh City');
+      if (key === 'customerPickupToDelivery') assert.equal(example.value.alternateDeliveryAddress.wardId, 1003575);
+      else assert.equal(example.value.alternateDeliveryAddress, undefined);
     } else {
       assert.equal(example.value.harvestMethod, 'PICKUP');
       assert.equal(example.value.scheduledAt, '2026-12-05T09:00:00+07:00');

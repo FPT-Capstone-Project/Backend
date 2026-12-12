@@ -1,6 +1,7 @@
 const userModel = require('../models/user.model');
 const authService = require('./auth.service');
 const AppError = require('../utils/app-error');
+const { resolveAddress } = require('./deliveryAddress.service');
 
 const USER_STATUSES = ['ACTIVE', 'INACTIVE', 'BLOCKED'];
 
@@ -71,16 +72,18 @@ async function updateUserRole(userId, payload = {}) {
 }
 
 async function updateProfile(userId, payload = {}) {
-  const fields = ['fullName', 'phone', 'address'];
+  const fields = ['fullName', 'phone', 'address', 'deliveryAddressDetails'];
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)
       || !Object.keys(payload).length || Object.keys(payload).some((key) => !fields.includes(key))) {
-    throw new AppError('Provide at least one of fullName, phone, address; other fields are not allowed', 400);
+    throw new AppError('Provide at least one of fullName, phone, address or deliveryAddressDetails', 400);
   }
 
   const profile = {};
   for (const field of Object.keys(payload)) {
     const value = payload[field];
-    if (field !== 'fullName' && value === null) {
+    if (field === 'deliveryAddressDetails') {
+      profile[field] = value === null ? null : await resolveAddress(value);
+    } else if (field !== 'fullName' && value === null) {
       profile[field] = null;
     } else {
       if (typeof value !== 'string' || (field === 'fullName' && !value.trim())) {

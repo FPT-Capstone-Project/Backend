@@ -8,10 +8,12 @@ const jwt = require('jsonwebtoken');
 
 const postgresPort = Number(process.env.GHN_TEST_POSTGRES_PORT);
 const catalogueFile = process.env.GHN_TEST_SCHEMA_FILE || 'tmp/ghn-webhook-schema.json';
-const baseQuote = {
-  destination: { provinceId: 202, districtId: 1444, wardCode: '20308' },
-  weight: 800, length: 20, width: 15, height: 10, serviceTypeId: 2,
-  requiredNote: 'CHOXEMHANGKHONGTHU', items: [{ name: 'Nấm', quantity: 1 }],
+const baseQuote = { requiredNote: 'CHOXEMHANGKHONGTHU' };
+const parcel = { weight: 800, length: 20, width: 15, height: 10 };
+const delivery = {
+  recipient_name: 'Khách thử', recipient_phone: '0900000007', province_id: 1000001,
+  province_name: 'Hồ Chí Minh', ward_id: 1003646, ward_name: 'Phường Vũng Tàu',
+  address_line: '15 Thùy Vân', full_address: '15 Thùy Vân, Phường Vũng Tàu, Hồ Chí Minh',
 };
 
 test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !postgresPort }, async (t) => {
@@ -30,9 +32,12 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
   await observer.query('CREATE SCHEMA ' + schema);
   await observer.query(searchPath);
   await observer.query([
-    'CREATE TABLE users (user_id integer PRIMARY KEY)',
+    `CREATE TABLE users (user_id integer PRIMARY KEY, role_id integer, email text, full_name text,
+      phone text, address text, status text DEFAULT 'ACTIVE', created_at timestamptz, updated_at timestamptz)`,
     'CREATE TABLE orders (order_id integer PRIMARY KEY, user_id integer, status text, payment_status text)',
-    'CREATE TABLE cultivation_sessions (session_id integer PRIMARY KEY, order_id integer UNIQUE, status text)',
+    'CREATE TABLE mushroom_types (mushroom_type_id integer PRIMARY KEY, name text)',
+    "INSERT INTO mushroom_types VALUES (1, 'Nấm bào ngư')",
+    'CREATE TABLE cultivation_sessions (session_id integer PRIMARY KEY, order_id integer UNIQUE, status text, mushroom_type_id integer)',
     'CREATE TABLE harvest_requests (harvest_request_id integer PRIMARY KEY, session_id integer, status text, harvest_method text)',
     'CREATE TABLE harvests (harvest_request_id integer, session_id integer, status text, harvested_by integer, usable_weight_kg numeric)',
     'CREATE TABLE notifications (user_id integer, notification_type text, title text, message text, created_by integer, reference_type text, reference_id integer)',
@@ -55,7 +60,12 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
     await observer.query(index.definition.replace('ON public.', 'ON ' + schema + '.'));
   }
   await observer.query('ALTER TABLE shipment_events ENABLE ROW LEVEL SECURITY');
-  await observer.query('INSERT INTO users VALUES (1), (2), (3)');
+  await observer.query(`INSERT INTO users (user_id, role_id, email, full_name, phone, address) VALUES
+    (1, 1, 'admin@example.test', 'Admin', '0900000001', NULL),
+    (2, 2, 'farm@example.test', 'Farm', '0900000002', NULL),
+    (3, 3, 'customer@example.test', 'Khách thử', '0900000007', 'Legacy address')`);
+  const addressMigration = readFileSync('migrations/050_add_delivery_address_snapshots.sql', 'utf8');
+  await observer.query(addressMigration.replaceAll('public.', schema + '.'));
 
   const backendPids = [];
   let holdReservation;
@@ -71,30 +81,48 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
       release: connection.release.bind(connection),
     };
   });
-  t.mock.method(require('../src/models/user.model'), 'findById', async (id) => ({
-    user_id: id, role_id: id, status: 'ACTIVE',
-  }));
+  t.mock.method(require('../src/config/db'), 'query', observer.query.bind(observer));
   const env = require('../src/config/env');
   const config = { ghnBaseUrl: 'https://dev-online-gateway.ghn.vn',
-    ghnToken: randomUUID(), ghnShopId: '12', ghnWebhookSecret: randomUUID() };
+    ghnToken: randomUUID(), ghnShopId: '12', ghnWebhookSecret: randomUUID(),
+    ghnFrom: {
+      name: 'SmartMush Farm', phone: '0379896749', addressLine: 'Cầu Vồng', provinceId: 1000001,
+      provinceName: 'Hồ Chí Minh', wardId: 1003575, wardName: 'Phường Long Bình', isNewAddress: true,
+    } };
   Object.assign(env, config);
   const fetchLocal = globalThis.fetch;
   const calls = [];
   const orders = new Map();
   let onCreate;
+  let onFee;
   const json = (code, data, message) => new Response(JSON.stringify({ code, data, message }), { status: code });
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url.host, 'dev-online-gateway.ghn.vn');
+    assert.equal(options.headers.Token, config.ghnToken);
+    assert.equal(options.headers.ShopId, config.ghnShopId);
     const path = url.pathname.split('/').at(-1);
     const body = options.body && JSON.parse(options.body);
     calls.push({ path, body, query: url.searchParams });
     switch (path) {
-      case 'province': return json(200, [{ ProvinceID: 202, ProvinceName: 'Hồ Chí Minh' }]);
-      case 'district': return json(200, [{ DistrictID: 1444, DistrictName: 'Quận 3' }]);
-      case 'ward': return json(200, [{ WardCode: '20308', WardName: 'Phường Võ Thị Sáu' }]);
-      case 'all': return json(200, [{ _id: 1000001, name: 'Hồ Chí Minh' }]);
-      case 'all-by-province-id': return json(200, [{ _id: 1003646, name: 'Phường Vũng Tàu' }]);
-      case 'fee': return json(200, { total: 23000 });
+      case 'all':
+        assert.equal(url.pathname, '/shiip/public-api/v3/master-data/province/all');
+        return json(200, [
+          { _id: 1000001, name: 'Hồ Chí Minh', status: 1, internal: config.ghnToken },
+          { _id: 1000002, name: 'Hà Nội', status: 1 },
+          { _id: 1000003, name: 'Inactive', status: 0 },
+        ]);
+      case 'all-by-province-id':
+        assert.equal(url.pathname, '/shiip/public-api/v3/master-data/ward/all-by-province-id');
+        assert.equal(url.searchParams.get('offset'), '0');
+        assert.equal(url.searchParams.get('limit'), '200');
+        return json(200, url.searchParams.get('province_id') === '1000001' ? [
+          { _id: 1003575, name: 'Phường Long Bình', status: 1 },
+          { _id: 1003646, name: 'Phường Vũng Tàu', status: 1 },
+          { _id: 1003650, name: 'Inactive', status: 0 },
+        ] : null);
+      case 'fee':
+        await onFee?.();
+        return json(200, { total: 23000 });
       case 'detail-by-client-code': {
         const order = orders.get(url.searchParams.get('client_order_code'));
         return order ? json(200, order) : json(400, null, 'Đơn hàng không tồn tại');
@@ -125,11 +153,13 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
     await new Promise((resolve) => server.close(resolve));
   });
   const host = 'http://127.0.0.1:' + server.address().port;
-  function ghRequest(id, action, body, role = 2, method = 'POST') {
-    const url = '/api/shipments/' + id + '/' + action;
+  function apiRequest(url, body, role, method) {
     const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer '
       + jwt.sign({}, env.jwtSecret, { subject: String(role) }) };
     return fetchLocal(host + url, { method, headers, body: JSON.stringify(body) });
+  }
+  function ghRequest(id, action, body, role = 2, method = 'POST') {
+    return apiRequest('/api/shipments/' + id + '/' + action, body, role, method);
   }
   async function callback(order, status, time = order.updated_date) {
     const headers = { 'Content-Type': 'application/json', 'X-Webhook-Secret': config.ghnWebhookSecret };
@@ -142,16 +172,19 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
   }
   async function seed(id) {
     await observer.query('INSERT INTO orders VALUES ($1, 3, $2, $3)', [id, 'COMPLETED', 'PAID']);
-    await observer.query("INSERT INTO cultivation_sessions VALUES ($1, $1, 'COMPLETED')", [id]);
+    await observer.query("INSERT INTO cultivation_sessions VALUES ($1, $1, 'COMPLETED', 1)", [id]);
     await observer.query("INSERT INTO harvest_requests VALUES ($1, $1, 'COMPLETED', 'DELIVERY')", [id]);
     await observer.query("INSERT INTO harvests VALUES ($1, $1, 'COMPLETED', 2, 0.500)", [id]);
     await observer.query(
-      "INSERT INTO shipments (shipment_id, order_id, harvest_request_id, address, recipient_name, recipient_phone)"
-        + " VALUES ($1, $1, $1, 'Địa chỉ kiểm thử', 'Khách thử', '0900000007')", [id],
+      'INSERT INTO shipments (shipment_id, order_id, harvest_request_id, address, recipient_name, recipient_phone, shipping_details)'
+        + ' VALUES ($1, $1, $1, $2, $3, $4, $5)', [id, delivery.full_address, delivery.recipient_name,
+        delivery.recipient_phone, { delivery_address: delivery }],
     );
   }
   async function prepare(id, quote = baseQuote) {
     await seed(id);
+    const packed = await ghRequest(id, 'details', parcel, 2, 'PATCH');
+    assert.equal(packed.status, 200, await packed.clone().text());
     const response = await ghRequest(id, 'ghn/quote', quote);
     assert.equal(response.status, 200, await response.clone().text());
     const { data } = await response.json();
@@ -166,6 +199,47 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
   )).rows;
   const createCount = () => calls.filter((call) => call.path === 'create').length;
 
+  await t.test('authenticated GHN catalogue exposes only active IDs and names, and caches null and populated results', async () => {
+    const path = '/api/ghn/master-data/provinces';
+    assert.equal((await fetchLocal(host + path)).status, 401);
+    const response = await apiRequest(path, undefined, 3, 'GET');
+    assert.deepEqual(await response.json(), { data: [
+      { _id: 1000001, name: 'Hồ Chí Minh' }, { _id: 1000002, name: 'Hà Nội' },
+    ] });
+    const wards = await apiRequest(path + '/1000001/wards', undefined, 3, 'GET');
+    assert.deepEqual((await wards.json()).data.map((ward) => ward._id), [1003575, 1003646]);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const empty = await apiRequest(path + '/1000002/wards', undefined, 3, 'GET');
+      assert.deepEqual(await empty.json(), { data: [] });
+    }
+    assert.equal((await apiRequest(path + '/1000003/wards', undefined, 3, 'GET')).status, 422);
+    assert.equal(calls.filter((call) => call.path === 'all').length, 1);
+    assert.equal(calls.filter((call) => call.path === 'all-by-province-id').length, 2);
+  });
+
+  await t.test('profile saves canonical addresses and keeps existing fields and identity', async () => {
+    const path = '/api/users/me';
+    const get = async () => (await (await apiRequest(path, undefined, 3, 'GET')).json()).user;
+    const patch = (body) => apiRequest(path, body, 3, 'PATCH');
+    assert.equal((await get()).delivery_address_details, null);
+    const address = { provinceId: 1000001, wardId: 1003646, addressLine: ' 15 Thùy Vân ', wardName: 'Client value' };
+    const response = await patch({ deliveryAddressDetails: address });
+    assert.equal(response.status, 200, await response.clone().text());
+    const profile = await get();
+    assert.equal(profile.address, 'Legacy address');
+    assert.equal(profile.phone, '0900000007');
+    assert.equal(profile.full_name, 'Khách thử');
+    assert.equal(profile.email, 'customer@example.test');
+    assert.deepEqual(profile.delivery_address_details, {
+      provinceId: address.provinceId, provinceName: 'Hồ Chí Minh', wardId: address.wardId,
+      wardName: 'Phường Vũng Tàu', addressLine: '15 Thùy Vân', fullAddress: delivery.full_address,
+    });
+    assert.equal((await patch({ deliveryAddressDetails: { ...address, provinceId: 1000003 } })).status, 422);
+    assert.equal((await patch({ deliveryAddressDetails: { ...address, provinceId: 1000002 } })).status, 422);
+    assert.equal((await patch({ user_id: 2, recipientName: 'Override' })).status, 400);
+    assert.deepEqual(await get(), profile);
+  });
+
   await t.test('quote, Farm approval and repeat Create Order use the approved inputs', async () => {
     const revision = await prepare(1);
     assert.equal((await create(1, {}, 3)).status, 403);
@@ -179,9 +253,30 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
     const body = calls.find((call) => call.path === 'create').body;
     assert.equal(body.payment_type_id, 2);
     assert.equal(body.cod_amount, 0);
-    assert.equal(body.to_district_name, 'Quận 3');
+    assert.equal(body.is_new_from_address, true);
+    assert.equal(body.from_name, 'SmartMush Farm');
+    assert.equal(body.from_phone, '0379896749');
+    assert.equal(body.from_address, 'Cầu Vồng, Phường Long Bình, Hồ Chí Minh');
+    assert.equal(body.from_ward_name, 'Phường Long Bình');
+    assert.equal(body.from_province_name, 'Hồ Chí Minh');
+    assert.equal(body.is_new_to_address, true);
+    assert.equal(body.to_name, delivery.recipient_name);
+    assert.equal(body.to_phone, delivery.recipient_phone);
+    assert.equal(body.to_address, delivery.full_address);
+    assert.equal(body.to_ward_name, delivery.ward_name);
+    assert.equal(body.to_province_name, delivery.province_name);
+    assert.equal(body.to_district_name, undefined);
+    const fee = calls.find((call) => call.path === 'fee').body;
+    assert.deepEqual(fee, {
+      ...parcel, is_new_from_address: true, from_ward_id_v2: 1003575, from_address_v2: body.from_address,
+      is_new_to_address: true, to_ward_id_v2: delivery.ward_id, to_address_v2: delivery.full_address,
+      service_type_id: 2, insurance_value: 0, cod_value: 0,
+    });
     const record = await shipment(1);
     assert.equal(record.status, 'PENDING');
+    assert.equal(record.shipped_at, null);
+    assert.equal(Number(record.shipping_fee), 0);
+    assert.deepEqual(record.shipping_details.ghn_quote.fee_request, fee);
     assert.equal(record.ghn_order_code, data.ghnOrderCode);
     assert.equal(record.revision, revision);
     assert.equal(Number(record.estimated_shipping_fee), 23000);
@@ -200,9 +295,11 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
     await observer.query('UPDATE harvests SET usable_weight_kg=0 WHERE session_id=2');
     assert.equal((await create(2)).status, 409);
     await observer.query('UPDATE harvests SET usable_weight_kg=0.5 WHERE session_id=2');
-    assert.equal((await ghRequest(2, 'ghn/quote', { ...baseQuote, length: undefined })).status, 400);
-    assert.equal((await ghRequest(2, 'ghn/quote', { ...baseQuote, destination: { ...baseQuote.destination, wardCode: 'BAD' } })).status, 422);
-    const quote = await ghRequest(2, 'ghn/quote', { ...baseQuote, destination: { provinceId: 1000001, wardId: 1003646 } });
+    assert.equal((await ghRequest(2, 'ghn/quote', {})).status, 422);
+    assert.equal((await ghRequest(2, 'ghn/quote', { districtId: 1444, ward_code: 'BAD' })).status, 400);
+    assert.equal((await ghRequest(2, 'details', { ...parcel, length: undefined }, 2, 'PATCH')).status, 400);
+    assert.equal((await ghRequest(2, 'details', parcel, 2, 'PATCH')).status, 200);
+    const quote = await ghRequest(2, 'ghn/quote', {});
     assert.equal(quote.status, 200);
     const { data } = await quote.json();
     assert.equal((await ghRequest(2, 'ghn/approve', { revision: data.revision }, 1)).status, 403);
@@ -212,6 +309,63 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
     await observer.query('UPDATE shipments SET revision=revision+1, approval_revision=revision+1 WHERE shipment_id=2');
     assert.equal((await create(2)).status, 409);
     assert.equal(createCount(), 1);
+  });
+
+  await t.test('parcel and farm address changes invalidate approvals and heavy parcels use item dimensions', async () => {
+    const oldRevision = await prepare(9);
+    const heavy = { ...parcel, weight: 20000 };
+    const saveParcel = (body) => ghRequest(9, 'details', body, 2, 'PATCH');
+    assert.equal((await saveParcel(parcel)).status, 200);
+    assert.equal((await shipment(9)).approval_revision, oldRevision);
+    assert.equal((await saveParcel(heavy)).status, 200);
+    const changed = await shipment(9);
+    assert.equal(changed.approval_revision, null);
+    assert.equal(changed.estimated_shipping_fee, null);
+    assert.equal(changed.shipped_at, null);
+    assert.equal(changed.shipping_details.ghn_quote, undefined);
+    assert.equal((await create(9)).status, 409);
+    const response = await ghRequest(9, 'ghn/quote', {});
+    const { data } = await response.json();
+    assert.equal(response.status, 200);
+    const { fee_request: fee, body } = (await shipment(9)).shipping_details.ghn_quote;
+    assert.equal(fee.service_type_id, 5);
+    assert.deepEqual(fee.items, [{ name: 'Nấm bào ngư', quantity: 1, ...heavy }]);
+    assert.deepEqual(body.items, fee.items);
+    assert.equal((await ghRequest(9, 'ghn/approve', { revision: data.revision })).status, 200);
+    env.ghnFrom.addressLine = 'Cầu Vồng 2';
+    try {
+      assert.equal((await create(9)).status, 409);
+      assert.equal((await ghRequest(9, 'ghn/approve', { revision: data.revision })).status, 409);
+      assert.equal((await ghRequest(9, 'ghn/quote', {})).status, 200);
+      assert.match((await shipment(9)).shipping_details.pickup_address.full_address, /^Cầu Vồng 2,/);
+    } finally {
+      env.ghnFrom.addressLine = 'Cầu Vồng';
+    }
+    await observer.query(`UPDATE shipments SET shipping_details = jsonb_set(shipping_details, '{ghn_quote,expires_at}',
+      '"2000-01-01T00:00:00Z"') WHERE shipment_id=9`);
+    assert.equal((await ghRequest(9, 'ghn/approve', { revision: (await shipment(9)).revision })).status, 409);
+  });
+
+  await t.test('legacy snapshots are rejected and changes during the fee call prevent a stale save', async () => {
+    await seed(10);
+    await observer.query("UPDATE shipments SET shipping_details = NULL WHERE shipment_id=10");
+    assert.equal((await (await ghRequest(10, 'ghn/quote', {})).json()).code, 'GHN_ADDRESS_SNAPSHOT_REQUIRED');
+    await seed(11);
+    assert.equal((await ghRequest(11, 'details', parcel, 2, 'PATCH')).status, 200);
+    onFee = async () => {
+      assert.equal((await ghRequest(11, 'details', { ...parcel, height: 12 }, 2, 'PATCH')).status, 200);
+    };
+    try {
+      assert.equal((await ghRequest(11, 'ghn/quote', {})).status, 409);
+      onFee = async () => {
+        await observer.query(`UPDATE shipments SET shipping_details =
+          jsonb_set(shipping_details, '{delivery_address,ward_id}', '1003575') WHERE shipment_id=11`);
+      };
+      assert.equal((await ghRequest(11, 'ghn/quote', {})).status, 409);
+      assert.equal((await shipment(11)).fee_quoted_at, null);
+    } finally {
+      onFee = null;
+    }
   });
 
   await t.test('two connections contend on the same row and only one Create Order call is sent', async () => {
@@ -343,5 +497,36 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
     assert.equal((await create(8)).status, 200);
     assert.equal(createCount(), before + 1);
     assert.equal((await events(8, 'GHN_ORDER_LINKED')).length, 1);
+  });
+
+  await t.test('customer and immediate Admin receipt compete on the current delivered order', async () => {
+    await prepare(12);
+    onCreate = async (body) => json(200, { order_code: createAtGhn(body, 'picked').order_code });
+    assert.equal((await create(12)).status, 200);
+    const { ghn_create_reference: reference } = await shipment(12);
+    assert.equal((await callback(orders.get(reference), 'delivered', '2026-11-21T08:02:00Z')).status, 204);
+    const receive = (body, role) => ghRequest(12, 'confirm-received', body, role, 'PATCH');
+    const results = await Promise.all([
+      receive({ verificationNote: 'Verified the current GHN carrier delivery.' }, 1),
+      receive({}, 3),
+    ]);
+    assert.deepEqual(results.map((response) => response.status).sort(), [200, 409]);
+    const saved = await shipment(12);
+    assert.equal(saved.shipping_fee_payment_status, 'UNVERIFIED');
+    assert.equal(saved.delivery_result, 'SUCCESSFUL');
+    const audit = await events(12, 'RECEIPT_CONFIRMED');
+    assert.equal(audit.length, 1);
+  });
+
+  await t.test('Admin can confirm immediately with a note and is recorded as role 1', async () => {
+    await prepare(13);
+    assert.equal((await create(13)).status, 200);
+    const { ghn_create_reference: reference } = await shipment(13);
+    assert.equal((await callback(orders.get(reference), 'delivered', '2026-11-21T08:02:00Z')).status, 204);
+    const receive = (body) => ghRequest(13, 'confirm-received', body, 1, 'PATCH');
+    assert.equal((await receive({})).status, 400);
+    assert.equal((await receive({ verificationNote: 'Verified the current GHN carrier delivery.' })).status, 200);
+    assert.equal((await shipment(13)).confirmed_by_role_id, 1);
+    assert.equal((await events(13, 'RECEIPT_CONFIRMED'))[0].payload.source, 'ADMIN_OVERRIDE');
   });
 });

@@ -1,5 +1,13 @@
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
+const { isDeepStrictEqual } = require('node:util');
+const { addressFields, resolveFarmPickup } = require('../services/deliveryAddress.service');
+
+const resetQuote = `revision = revision + 1, estimated_shipping_fee = NULL, fee_quoted_at = NULL,
+  shipping_fee_confirmed_at = NULL, approved_at = NULL, approved_by = NULL, approval_revision = NULL,
+  approval_status = CASE WHEN shipping_fee_payment_status IS NOT NULL THEN 'PENDING' END,
+  ghn_order_state = CASE WHEN shipping_fee_payment_status IS NOT NULL THEN 'NOT_CREATED' END,
+  ghn_create_reference = NULL`;
 
 function hasOpenGhnOrder(shipment) {
   return ['CREATING', 'CREATE_UNKNOWN', 'CREATED', 'CANCELLING', 'CANCEL_UNKNOWN'].includes(shipment.ghn_order_state);
@@ -160,28 +168,51 @@ async function createForHarvest(client, request) {
   if (existing.rows.length > 1 || legacy?.status === 'DELIVERED') {
     throw new AppError('Existing shipments require manual reconciliation', 409);
   }
-  const address = request.delivery_address?.trim() || legacy?.address?.trim();
-  const phone = validateHarvestRecipient(request);
+  const snapshot = request.delivery_address_snapshot;
+  const address = snapshot?.fullAddress ?? (request.delivery_address?.trim() || legacy?.address?.trim());
+  const phone = snapshot?.recipientPhone ?? validateHarvestRecipient(request);
+  const name = snapshot?.recipientName ?? request.customer_name;
   if (!address) throw new AppError('Delivery address is required', 400);
 
+  const addresses = snapshot ? await shipmentAddresses(snapshot) : null;
   if (legacy) {
-    if (hasOpenGhnOrder(legacy)) throw new AppError('Resolve the GHN order before changing fulfillment', 409);
+    if (hasOpenGhnOrder(legacy) || legacy.ghn_order_code) {
+      throw new AppError('Resolve the GHN order before changing fulfillment', 409);
+    }
     if (legacy.status !== 'PENDING' && legacy.address !== address) {
       throw new AppError('Existing shipment has already shipped to a different address', 409);
     }
-    await client.query(
-      `UPDATE shipments SET harvest_request_id = $2, address = $3, recipient_phone = $4,
-           status = 'PENDING', shipped_at = NULL, delivered_at = NULL
-       WHERE shipment_id = $1`,
-      [legacy.shipment_id, request.harvest_request_id, address, phone],
-    );
+    await updateHarvestAddress(client, legacy.shipment_id, request.harvest_request_id, address, phone, name, addresses);
     return;
   }
 
   await client.query(
-    `INSERT INTO shipments (order_id, address, recipient_name, recipient_phone, harvest_request_id, status)
-     VALUES ($1, $2, $3, $4, $5, 'PENDING')`,
-    [request.order_id, address, request.customer_name, phone, request.harvest_request_id],
+    `INSERT INTO shipments (order_id, address, recipient_name, recipient_phone, harvest_request_id, status, shipping_details)
+     VALUES ($1, $2, $3, $4, $5, 'PENDING', $6)`,
+    [request.order_id, address, name, phone, request.harvest_request_id, addresses],
+  );
+}
+
+async function shipmentAddresses(snapshot) {
+  const { pickup } = await resolveFarmPickup();
+  return {
+    pickup_address: pickup,
+    delivery_address: {
+      recipient_name: snapshot.recipientName, recipient_phone: snapshot.recipientPhone,
+      ...addressFields(snapshot),
+    },
+  };
+}
+
+async function updateHarvestAddress(client, shipmentId, requestId, address, phone, name, addresses) {
+  await client.query(
+    `UPDATE shipments SET harvest_request_id = $2, address = $3, recipient_phone = $4, recipient_name = $5,
+         status = 'PENDING', shipped_at = NULL, delivered_at = NULL, ${resetQuote},
+         shipping_details = (COALESCE(shipping_details, '{}'::jsonb)
+           - ARRAY['ghn_quote', 'ghn_create', 'pickup_address', 'delivery_address'])
+           || COALESCE($6::jsonb, '{}'::jsonb)
+     WHERE shipment_id = $1`,
+    [shipmentId, requestId, address, phone, name, addresses],
   );
 }
 
@@ -206,6 +237,13 @@ async function changeHarvestShipment(client, request, method, completed, actor) 
     }
   } else if (completed) {
     await createForHarvest(client, request);
+  } else {
+    const snapshot = request.delivery_address_snapshot;
+    for (const shipment of rows.filter((record) => record.status === 'PENDING' && record.harvest_request_id === request.harvest_request_id)) {
+      if (shipment.ghn_order_code) throw new AppError('Resolve the GHN order before changing delivery address', 409);
+      await updateHarvestAddress(client, shipment.shipment_id, request.harvest_request_id,
+        snapshot.fullAddress, snapshot.recipientPhone, snapshot.recipientName, await shipmentAddresses(snapshot));
+    }
   }
 }
 
@@ -282,7 +320,7 @@ async function updateStatus(shipmentId, status, actor) {
       throw new AppError('GHN manages the status of this shipment', 409);
     }
     if (shipment.cultivation && ['SHIPPED', 'IN_TRANSIT'].includes(status)) {
-      throw new AppError('Submit shipping details to dispatch a harvest shipment', 409);
+      throw new AppError('GHN manages dispatch for harvest shipments', 409);
     }
     if (shipment.status === status) {
       await client.query('COMMIT');
@@ -390,17 +428,18 @@ async function confirmReceived(shipmentId, actor, deliveryVerified, verification
   }
 }
 
-async function updateDetails(shipmentId, normalizeDetails, actor) {
+async function updateDetails(shipmentId, normalizeDetails) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const currentResult = await client.query(
-      `SELECT sh.*, s.session_id,
-              hr.harvest_method
+      `SELECT sh.*, s.session_id, hr.harvest_method, hr.status AS request_status,
+              h.status AS harvest_status, h.harvested_by, h.usable_weight_kg
        FROM shipments sh
        LEFT JOIN cultivation_sessions s ON s.order_id = sh.order_id
        LEFT JOIN harvest_requests hr ON hr.session_id = s.session_id
          AND hr.harvest_request_id = sh.harvest_request_id
+       LEFT JOIN harvests h ON h.session_id = s.session_id AND h.harvest_request_id = hr.harvest_request_id
        WHERE sh.shipment_id = $1
        FOR UPDATE OF sh`,
       [shipmentId],
@@ -411,27 +450,32 @@ async function updateDetails(shipmentId, normalizeDetails, actor) {
 
     const cultivation = current.session_id !== null;
     if (cultivation) {
-      if (current.harvest_method !== 'DELIVERY') {
-        throw new AppError('Shipment is not linked to a delivery harvest', 409);
-      }
-      if (current.status !== 'PENDING') {
-        throw new AppError('Only pending harvest shipments can be dispatched', 409);
+      if (current.harvest_method !== 'DELIVERY' || current.request_status !== 'COMPLETED'
+        || current.harvest_status !== 'COMPLETED' || !current.harvested_by || !(Number(current.usable_weight_kg) > 0)
+        || current.status !== 'PENDING' || current.ghn_order_code) {
+        throw new AppError('Parcel details require a pending shipment for a completed delivery harvest', 409);
       }
     }
 
     const details = normalizeDetails(cultivation);
     if (cultivation) {
-      const result = await client.query(
-        `UPDATE shipments
-         SET carrier = $2, tracking_code = COALESCE($3, tracking_code), shipping_fee = $4,
-             status = 'SHIPPED', shipped_at = CURRENT_TIMESTAMP, delivered_at = NULL
-         WHERE shipment_id = $1 RETURNING *`,
-        [shipmentId, details.carrier, details.trackingCode, details.shippingFee],
-      );
-      const shipment = result.rows[0];
-      await notifyShipmentStatus(client, shipment, actor);
+      if (details.weight < Math.ceil(Number(current.usable_weight_kg) * 1000)) {
+        throw new AppError('Parcel weight cannot be lower than the recorded usable harvest weight', 400);
+      }
+      let shipment = current;
+      if (!isDeepStrictEqual(details, current.shipping_details?.parcel)) {
+        const result = await client.query(
+          `UPDATE shipments SET ${resetQuote},
+             shipping_details = jsonb_set(COALESCE(shipping_details, '{}'::jsonb)
+               - ARRAY['ghn_quote', 'ghn_create'], '{parcel}', $2::jsonb)
+           WHERE shipment_id = $1 RETURNING *`,
+          [shipmentId, details],
+        );
+        shipment = result.rows[0];
+      }
       await client.query('COMMIT');
-      return shipment;
+      const { session_id, harvest_method, request_status, harvest_status, harvested_by, usable_weight_kg, ...data } = shipment;
+      return data;
     }
 
     const shippedAt = details.shippedAt;

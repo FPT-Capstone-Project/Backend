@@ -55,6 +55,16 @@ const env = {
   ghnToken: process.env.GHN_TOKEN || '',
   ghnShopId: process.env.GHN_SHOP_ID || '',
   ghnWebhookSecret: process.env.GHN_WEBHOOK_SECRET || '',
+  ghnFrom: {
+    name: process.env.GHN_FROM_NAME || '',
+    phone: process.env.GHN_FROM_PHONE || '',
+    addressLine: process.env.GHN_FROM_ADDRESS_LINE || '',
+    provinceId: Number(process.env.GHN_FROM_PROVINCE_ID_V2),
+    provinceName: process.env.GHN_FROM_PROVINCE_NAME || '',
+    wardId: Number(process.env.GHN_FROM_WARD_ID_V2),
+    wardName: process.env.GHN_FROM_WARD_NAME || '',
+    isNewAddress: process.env.GHN_IS_NEW_FROM_ADDRESS === 'true',
+  },
 };
 
 if (env.nodeEnv === 'production' && env.jwtSecret === 'change-this-development-secret') {

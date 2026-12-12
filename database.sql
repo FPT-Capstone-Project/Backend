@@ -37,6 +37,7 @@ CREATE TABLE public.users (
   full_name         VARCHAR NOT NULL,
   phone             VARCHAR,
   address           TEXT,
+  delivery_address_details JSONB,
   status            VARCHAR NOT NULL DEFAULT 'ACTIVE'
     CHECK (status IN ('ACTIVE', 'INACTIVE', 'BLOCKED')),
   created_at        TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -512,6 +513,7 @@ CREATE TABLE public.harvest_requests (
   status             VARCHAR NOT NULL DEFAULT 'PENDING',
   customer_note      TEXT,
   delivery_address   TEXT,
+  delivery_address_snapshot JSONB,
   confirmed_at       TIMESTAMPTZ,
   completed_at       TIMESTAMPTZ
 );

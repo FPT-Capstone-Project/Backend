@@ -5,6 +5,7 @@ const http = require('node:http');
 const app = require('./app');
 const env = require('./config/env');
 const { getConfig: getGhnConfig } = require('./services/ghnClient.service');
+const { getFarmConfig, resolveFarmPickup } = require('./services/deliveryAddress.service');
 const { initializeSocketServer } = require('./socket');
 const paymentRealtime = require('./services/paymentRealtime.service');
 const iotMqtt = require('./services/iotMqtt.service');
@@ -17,11 +18,13 @@ const emailOutbox = require('./services/emailOutbox.worker');
 const environmentHistory = require('../jobs/environmentHistory.job');
 const baseUrl = process.env.SERVER_URL || `http://localhost:${env.port}`;
 
-if ([env.ghnBaseUrl, env.ghnToken, env.ghnShopId, env.ghnWebhookSecret].some(Boolean)) {
+if ([env.ghnToken, env.ghnShopId, env.ghnWebhookSecret].some(Boolean)) {
   try {
-    getGhnConfig();
-  } catch {
-    console.warn('GHN configuration is incomplete or invalid');
+    const config = getGhnConfig();
+    getFarmConfig();
+    resolveFarmPickup(config).catch((error) => console.warn(error.message));
+  } catch (error) {
+    console.warn(error.message);
   }
 }
 

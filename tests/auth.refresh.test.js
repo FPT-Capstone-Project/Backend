@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
 const { PGlite } = require('@electric-sql/pglite');
 
 test('login issues rotating refresh tokens and logout revokes the token family', async () => {
@@ -22,6 +23,7 @@ test('login issues rotating refresh tokens and logout revokes the token family',
         full_name TEXT NOT NULL,
         phone TEXT,
         address TEXT,
+        delivery_address_details JSONB,
         status TEXT NOT NULL DEFAULT 'ACTIVE',
         is_email_verified BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -67,7 +69,7 @@ test('login issues rotating refresh tokens and logout revokes the token family',
       user_id: 1,
       role_id: 3,
       email: 'customer@example.test',
-      password_hash: 'hashed-password',
+      password_hash: await bcrypt.hash('correct-password', 4),
       full_name: 'Test Customer',
       status: 'ACTIVE',
       is_email_verified: true,

@@ -84,18 +84,7 @@ function normalizeShipment(payload = {}) {
 }
 
 function normalizeShipmentDetails(payload, cultivation) {
-  if (cultivation) {
-    const carrier = parseRequiredText(payload.carrier, 'carrier', 100);
-    const shippingFee = payload.shippingFee ?? payload.shipping_fee;
-    if (typeof shippingFee !== 'number' || !Number.isFinite(shippingFee)) {
-      throw new AppError('shippingFee is required and must be a finite number', 400);
-    }
-    return {
-      carrier,
-      shippingFee: parseShippingFee(shippingFee),
-      trackingCode: parseOptionalText(payload.trackingCode ?? payload.tracking_code, 'trackingCode', 150),
-    };
-  }
+  if (cultivation) return ghnShipment.parcelDimensions(payload);
 
   const hasField = (field, alias) => Object.prototype.hasOwnProperty.call(payload, field)
     || (alias && Object.prototype.hasOwnProperty.call(payload, alias));
@@ -165,11 +154,10 @@ async function confirmReceived(shipmentId, actor, deliveryVerified, verification
   return shipmentModel.confirmReceived(parseId(shipmentId, 'shipmentId'), actor, deliveryVerified, verificationNote);
 }
 
-async function updateShipmentDetails(shipmentId, payload = {}, actor) {
+async function updateShipmentDetails(shipmentId, payload = {}) {
   return shipmentModel.updateDetails(
     parseId(shipmentId, 'shipmentId'),
     (cultivation) => normalizeShipmentDetails(payload, cultivation),
-    actor,
   );
 }
 

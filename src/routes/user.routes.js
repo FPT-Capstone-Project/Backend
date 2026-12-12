@@ -12,6 +12,7 @@ const adminOnly = [authenticate, authorizeRoles(1)];
  *   get:
  *     tags: [Users]
  *     summary: Get the current authenticated user
+ *     description: Returns the saved province and ward IDs, canonical names and full delivery address in delivery_address_details. Older profiles may have a null structured address.
  *     security:
  *       - bearerAuth: []
  *     responses:
@@ -35,6 +36,7 @@ router.get('/me', authenticate, authController.me);
  *   patch:
  *     tags: [Users]
  *     summary: Update the current authenticated user's profile
+ *     description: Select a province and ward from the GHN catalogue and send the IDs and street address. The backend fills in the canonical names.
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -61,6 +63,8 @@ router.get('/me', authenticate, authController.me);
  *         description: Missing or invalid JWT token
  *       404:
  *         description: User not found
+ *       422:
+ *         description: Province or ward is inactive or the ward belongs to another province
  */
 router.patch('/me', authenticate, userController.updateProfile);
 

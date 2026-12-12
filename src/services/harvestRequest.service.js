@@ -46,13 +46,20 @@ function parseNote(value) {
 
 function normalize(payload = {}, pickupReceived = false) {
   const harvestMethod = parseMethod(payload.harvestMethod ?? payload.harvest_method);
-  const address = payload.deliveryAddress ?? payload.delivery_address;
-  if (address != null && typeof address !== 'string') {
-    throw new AppError('deliveryAddress must be a string', 400);
+  const alternate = payload.alternateDeliveryAddress;
+  if (alternate !== undefined && (harvestMethod !== 'DELIVERY' || !alternate || typeof alternate !== 'object'
+    || Array.isArray(alternate) || Object.keys(alternate).some((key) =>
+      !['provinceId', 'wardId', 'addressLine', 'recipientPhone'].includes(key))
+    || (Object.hasOwn(alternate, 'recipientPhone') && typeof alternate.recipientPhone !== 'string'))) {
+    throw new AppError('Invalid alternateDeliveryAddress', 400);
+  }
+  if (Object.hasOwn(payload, 'recipientName') || Object.hasOwn(payload, 'recipient_name')
+    || (harvestMethod === 'DELIVERY' && (payload.deliveryAddress != null || payload.delivery_address != null))) {
+    throw new AppError('Use the profile or alternateDeliveryAddress for delivery. Recipient name comes from the profile', 400);
   }
   return {
     harvestMethod,
-    deliveryAddress: typeof address === 'string' ? address.trim() : undefined,
+    alternateDeliveryAddress: alternate,
     scheduledAt: parseScheduledAt(payload.scheduledAt ?? payload.scheduled_at, pickupReceived ? undefined : harvestMethod),
     customerNote: parseNote(payload.customerNote ?? payload.customer_note),
   };

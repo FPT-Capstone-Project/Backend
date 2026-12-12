@@ -4,6 +4,8 @@ const AppError = require('../utils/app-error');
 
 const gateways = new Set(['online-gateway.ghn.vn', 'dev-online-gateway.ghn.vn']);
 const orderPath = '/shiip/public-api/v2/shipping-order/';
+const catalogueCache = new Map();
+const catalogueTtl = 60 * 60 * 1000;
 
 function getConfig() {
   const baseUrl = URL.canParse(env.ghnBaseUrl) ? new URL(env.ghnBaseUrl) : null;
@@ -18,7 +20,7 @@ function getConfig() {
   return { baseUrl, shopId, scope };
 }
 
-async function request(config, path, { query, body } = {}) {
+async function request(config, path, { query, body, timeoutMs = 3000 } = {}) {
   const url = new URL(path, config.baseUrl);
   if (query) url.search = new URLSearchParams(query).toString();
   let response;
@@ -28,7 +30,7 @@ async function request(config, path, { query, body } = {}) {
       method: body ? 'POST' : 'GET',
       headers: { Token: env.ghnToken, ShopId: String(config.shopId), 'Content-Type': 'application/json' },
       body: body && JSON.stringify(body),
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(timeoutMs),
       redirect: 'error',
     });
     json = await response.json().catch(() => null);
@@ -48,7 +50,7 @@ function gatewayError(result) {
 }
 
 async function calculateFee(config, body) {
-  const result = await request(config, orderPath + 'fee', { body });
+  const result = await request(config, orderPath + 'fee', { body, timeoutMs: 8000 });
   if (!result.ok) throw gatewayError(result);
   const total = result.json.data?.total;
   if (!Number.isSafeInteger(total) || total < 0 || total > 9999999999) throw gatewayError(result);
@@ -85,48 +87,50 @@ async function orderInfo(config, { code, reference }) {
   return order;
 }
 
-async function catalogue(config, path, query) {
-  const result = await request(config, '/shiip/public-api/' + path, { query });
-  if (!result.ok) throw gatewayError(result);
-  if (result.json.data === null) return [];
-  if (!Array.isArray(result.json.data)) throw gatewayError(result);
-  return result.json.data;
+function catalogue(config, path, provinceId) {
+  const key = [config.scope, path, provinceId].join(':');
+  const now = Date.now();
+  const cached = catalogueCache.get(key);
+  if (cached?.expiresAt > now) return cached.data;
+  const data = (async () => {
+    const rows = new Map();
+    const limit = 200;
+    for (let offset = 0; ; offset += limit) {
+      const query = { offset, limit, ...(provinceId === undefined ? {} : { province_id: provinceId }) };
+      const result = await request(config, '/shiip/public-api/v3/master-data/' + path, { query });
+      if (!result.ok) throw gatewayError(result);
+      const page = result.json.data;
+      if (page === null) break;
+      if (!Array.isArray(page) || page.some((row) => !Number.isSafeInteger(row?._id) || rows.has(row._id))) {
+        throw gatewayError(result);
+      }
+      for (const row of page) rows.set(row._id, row);
+      if (page.length < limit) break;
+    }
+    return [...rows.values()]
+      .filter((row) => row.status === 1 && typeof row.name === 'string' && row.name.trim())
+      .map(({ _id, name }) => ({ _id, name }));
+  })();
+  catalogueCache.set(key, { data, expiresAt: now + catalogueTtl });
+  data.catch(() => {
+    if (catalogueCache.get(key)?.data === data) catalogueCache.delete(key);
+  });
+  return data;
 }
 
-async function resolveDestination(config, destination, address) {
-  const { provinceId, districtId, wardCode, wardId } = destination;
-  const newAddress = wardId !== undefined;
-  const paging = { offset: 0, limit: 200 };
-  const provinceQuery = { ...paging, province_id: provinceId };
-  const [provinces, districts, wards] = newAddress
-    ? await Promise.all([
-      catalogue(config, 'v3/master-data/province/all', paging),
-      [],
-      catalogue(config, 'v3/master-data/ward/all-by-province-id', provinceQuery),
-    ])
-    : await Promise.all([
-      catalogue(config, 'master-data/province'),
-      catalogue(config, 'master-data/district', { province_id: provinceId }),
-      catalogue(config, 'master-data/ward', { district_id: districtId }),
-    ]);
-  const province = provinces.find((row) => newAddress ? row._id === provinceId : row.ProvinceID === provinceId);
-  const district = districts.find((row) => row.DistrictID === districtId);
-  const ward = wards.find((row) => newAddress ? row._id === wardId : row.WardCode === wardCode);
-  const provinceName = newAddress ? province?.name : province?.ProvinceName;
-  const wardName = newAddress ? ward?.name : ward?.WardName;
-  if (!provinceName || !wardName || (!newAddress && !district?.DistrictName)) {
-    throw new AppError('Destination does not match the GHN catalogue', 422, 'GHN_DESTINATION');
-  }
-  const create = {
-    is_new_to_address: newAddress,
-    to_province_name: provinceName,
-    to_ward_name: wardName,
-  };
-  if (!newAddress) create.to_district_name = district.DistrictName;
-  const fee = newAddress
-    ? { is_new_to_address: true, to_ward_id_v2: wardId, to_address_v2: address }
-    : { to_district_id: districtId, to_ward_code: wardCode };
-  return { create, fee };
+function listProvinces(config) {
+  return catalogue(config, 'province/all');
 }
 
-module.exports = { getConfig, calculateFee, sendCreate, orderInfo, resolveDestination };
+async function getProvince(config, provinceId) {
+  const province = (await listProvinces(config)).find((row) => row._id === provinceId);
+  if (!province) throw new AppError('Province is not active in the GHN catalogue', 422, 'GHN_PROVINCE');
+  return province;
+}
+
+async function listWards(config, provinceId) {
+  await getProvince(config, provinceId);
+  return catalogue(config, 'ward/all-by-province-id', provinceId);
+}
+
+module.exports = { getConfig, calculateFee, sendCreate, orderInfo, listProvinces, getProvince, listWards };

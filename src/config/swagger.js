@@ -161,6 +161,15 @@ const options = {
             full_name: { type: 'string', example: 'Nguyen Van A' },
             phone: { type: 'string', nullable: true, example: '0900000000' },
             address: { type: 'string', nullable: true, example: 'Ho Chi Minh City' },
+            delivery_address_details: {
+              type: 'object', nullable: true,
+              allOf: [{ $ref: '#/components/schemas/GhnAddressInput' }],
+              properties: {
+                provinceName: { type: 'string', example: 'Hồ Chí Minh' },
+                wardName: { type: 'string', example: 'Phường Long Bình' },
+                fullAddress: { type: 'string', example: '15 Đường ABC, Phường Long Bình, Hồ Chí Minh' },
+              },
+            },
             status: { type: 'string', example: 'ACTIVE' },
             created_at: { type: 'string', format: 'date-time' },
             updated_at: { type: 'string', format: 'date-time' },
@@ -250,6 +259,36 @@ const options = {
             fullName: { type: 'string', minLength: 1, example: 'Nguyen Van A' },
             phone: { type: 'string', nullable: true, example: '0900000000' },
             address: { type: 'string', nullable: true, example: 'Ho Chi Minh City' },
+            deliveryAddressDetails: {
+              type: 'object', nullable: true,
+              allOf: [{ $ref: '#/components/schemas/GhnAddressInput' }],
+              description: 'Set the default two-level delivery address or send null to clear it.',
+            },
+          },
+        },
+        GhnAddressInput: {
+          type: 'object',
+          required: ['provinceId', 'wardId', 'addressLine'],
+          properties: {
+            provinceId: { type: 'integer', minimum: 1, example: 1000001 },
+            wardId: { type: 'integer', minimum: 1, example: 1003575 },
+            addressLine: { type: 'string', minLength: 1, maxLength: 850, example: '15 Đường ABC' },
+          },
+        },
+        AlternateDeliveryAddress: {
+          type: 'object',
+          allOf: [{ $ref: '#/components/schemas/GhnAddressInput' }],
+          properties: {
+            recipientPhone: { type: 'string', description: 'Defaults to the profile phone', example: '0901234567' },
+          },
+        },
+        GhnCatalogue: {
+          type: 'object',
+          properties: {
+            data: {
+              type: 'array',
+              items: { type: 'object', properties: { _id: { type: 'integer' }, name: { type: 'string' } } },
+            },
           },
         },
         UpdateUserStatusRequest: {
