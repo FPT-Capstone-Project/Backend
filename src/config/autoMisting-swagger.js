@@ -34,7 +34,7 @@ function add(path,method,summary,schema,description='') {
   400:{description:'Invalid fields, thresholds, ranges or pagination'},401:{description:'JWT missing or invalid'},403:{description:'Missing automation permission'},
   404:{description:'Floor not found'},409:{description:'Active run, unresolved OFF, invalid mapping, unhealthy sensors, unapproved profiles or hardware safety gate closed'},503:{description:'MQTT unavailable; OFF remains pending and is retried'}}};
  if(path.endsWith('/start'))operation.responses[504]={description:'OFF hết thời gian gửi lệnh or no new live OFF feedback within 5 seconds after publication; AUTO was not started'};
- for(const name of ['floorId','trayId'])if(path.includes(`{${name}}`))operation.parameters.push({name,in:'path',required:true,schema:{type:'integer',minimum:1}});
+ for(const name of ['floorId','trayId','roomId'])if(path.includes(`{${name}}`))operation.parameters.push({name,in:'path',required:true,schema:{type:'integer',minimum:1}});
  if(path.endsWith('/logs'))for(const [name,max] of [['limit',1000],['offset',1000000]])operation.parameters.push({name,in:'query',schema:{type:'integer',minimum:name==='limit'?1:0,maximum:max}});
  if(schema)operation.requestBody={required:true,content:{'application/json':{schema,...(schema===config?{example}:{})}}};
  const success=operation.responses[200] || operation.responses[201];
@@ -61,12 +61,20 @@ add(rooms,'post','Create a cultivation room and register its master',{
 },'Uses masterId as room_code. An existing unassigned master can be used.');
 delete paths[rooms].post.responses[200];
 paths[rooms].post.responses[201]={description:'Created room in data, including room_id, room_code, room_name and masterId.'};
+const room=rooms+'/{roomId}';
+add(room,'delete','Delete an empty IoT room',null,'Remove all floors first. Detaches the masters and clears their room light channels in the same transaction.');
+paths[room].delete.responses[200]={description:'Deleted room_id in data.'};
+paths[room].delete.responses[404]={description:'Room not found'};
+paths[room].delete.responses[409]={description:'Room still has floors or other linked records.'};
 add(base,'get','List floor mappings');
 add(base,'post','Create a floor in a room',{...mapping,required:mapping.required.filter(key=>key!=='master_id')},
  'The server uses the master assigned to room_id. Supply master_id when the room has multiple masters. node_address is the node address on that master.');
 paths[base].post.responses[404]={description:'Room not found'};
 paths[base].post.responses[409]={description:'Missing or ambiguous master assignment, master belongs to another room, or floor mapping conflict'};
 add(floor,'put','Replace floor mapping',mapping,'Stop and resolve OFF first. Channels and nodes are unique per master.');
+add(floor,'delete','Delete an unused floor',null,'Removes the floor and its empty tray positions.');
+paths[floor].delete.responses[200]={description:'Deleted floor_id and room_id in data.'};
+paths[floor].delete.responses[409]={description:'Floor has trays, configuration, history, active automation or other linked records.'};
 add(floor+'/trays/generate','post','Generate trays from floor rows and columns',null,
  'No body required. Uses saved total_rows and total_columns (maximum 10000 trays). Coordinates start at 1. Creates ACTIVE positions and AVAILABLE trays with codes ROOM{roomId}-F{floorNumber}-R{row}-C{column}; the room prefix prevents conflicts between rooms. Existing trays are preserved; repeated calls fill missing positions only. Returns floor_id, total_rows, total_columns, created_count, total and trays ordered by row_number and column_number. Stop AUTO and resolve OFF first. Conflicting positions or trays without positions return 409. All writes are atomic.');
 add(floor+'/trays','delete','Delete all trays on a floor',null,
