@@ -55,10 +55,10 @@ test('JWT protects IoT routes; all active users can control SSR without role or 
   }
 });
 
-test('Swagger documents all eight APIs, JWT, schemas and command errors', () => {
+test('Swagger documents IoT APIs, JWT, schemas and command errors', () => {
   const spec = require('../src/config/swagger');
   const entries = Object.entries(spec.paths).filter(([key]) => key.startsWith('/api/iot/') && !key.startsWith('/api/iot/floors'));
-  assert.equal(entries.length, 8);
+  assert.equal(entries.length, 9);
   for (const [, path] of entries) for (const operation of Object.values(path)) {
     assert.deepEqual(operation.security, [{ bearerAuth: [] }]);
     assert.ok(operation.responses[401]); assert.ok(operation.responses[400]);

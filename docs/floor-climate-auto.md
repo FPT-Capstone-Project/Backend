@@ -24,8 +24,9 @@ Các API đọc cũ vẫn giữ yêu cầu đăng nhập như trước.
 ## Luồng màn hình
 
 1. Chọn phòng và tầng. Tạo mapping bằng `POST /api/iot/floors`, hoặc sửa bằng
-   `PUT /api/iot/floors/:floorId`. Gán đúng `master_id` (ID database),
-   `node_address`, `misting_ssr_channel`. Có thể gửi thêm `total_rows`, `total_columns`
+   `PUT /api/iot/floors/:floorId`. Khi tạo, backend lấy master từ `room_id`.
+   Gửi thêm `master_id` (ID database) nếu phòng có nhiều master hoặc khi sửa tầng.
+   Gán đúng `node_address` và `misting_ssr_channel`. Có thể gửi thêm `total_rows`, `total_columns`
    (1–32767 hoặc null). Khi sửa, bỏ qua trường kích thước sẽ giữ nguyên giá trị;
    không được thu nhỏ hơn các vị trí đã khai báo. Không suy ra kênh van từ số tầng.
 2. Sinh khay theo lưới tầng qua `POST /api/iot/floors/:floorId/trays/generate`.

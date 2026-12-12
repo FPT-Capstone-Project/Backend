@@ -2,6 +2,7 @@ const { publishAutoRun } = require('../socket');
 const repository = require('../models/autoMisting.model');
 const mqtt = require('./iotMqtt.service');
 const AppError = require('../utils/app-error');
+const protocol = require('../utils/iot-protocol');
 const {randomUUID}=require('node:crypto');
 const createQrToken=require('../utils/qr-token');
 const {performance}=require('node:perf_hooks');
@@ -129,6 +130,22 @@ function createService(repo=repository, publisher=mqtt, command=(...args)=>requi
  const api={
   fan,
   list:()=>repo.list(),
+  async createRoom(body) {
+   const masterId=protocol.masterId(body?.masterId);
+   if(Object.keys(body).some(key=>!['masterId','room_name'].includes(key)) ||
+      typeof body.room_name!=='string' || !body.room_name.trim() || body.room_name.length>200)
+    throw new AppError('Thông tin phòng không hợp lệ',400);
+   return repo.transaction(async()=>{
+    const room=await repo.one(`INSERT INTO cultivation_rooms(room_code,room_name)
+     VALUES($1,$2) RETURNING *`,[masterId,body.room_name.trim()]);
+    const master=await repo.one(`INSERT INTO iot_masters(master_identifier,cultivation_room_id)
+     VALUES($1,$2) ON CONFLICT(master_identifier) DO UPDATE
+     SET cultivation_room_id=EXCLUDED.cultivation_room_id, updated_at=now()
+     WHERE iot_masters.cultivation_room_id IS NULL RETURNING id`,[masterId,room.room_id]);
+    if(!master)throw new AppError('Master đã được gán cho phòng khác',409);
+    return {...room,masterId};
+   });
+  },
   async configureFan(value,body) {
    const id=positive(value);
    if(!body || Array.isArray(body) || typeof body!=='object'
@@ -187,7 +204,8 @@ function createService(repo=repository, publisher=mqtt, command=(...args)=>requi
    const allowed=['room_id','floor_number','floor_name','master_id','node_address','misting_ssr_channel','status','total_rows','total_columns'];
    if (!body || typeof body!=='object' || Array.isArray(body) || Object.keys(body).some(k=>!allowed.includes(k))) throw new AppError('Trường gán thiết bị không được hỗ trợ',400);
    const data={...body,status:body.status || 'ACTIVE'};
-   for(const k of ['room_id','floor_number','master_id','node_address','misting_ssr_channel']) data[k]=positive(data[k],k);
+   for(const k of ['room_id','floor_number','node_address','misting_ssr_channel']) data[k]=positive(data[k],k);
+   if(value || Object.hasOwn(data,'master_id')) data.master_id=positive(data.master_id,'master_id');
    if(data.node_address>247 || data.misting_ssr_channel>8 || typeof data.floor_name!=='string' || !data.floor_name.trim() || data.floor_name.length>200 || !['ACTIVE','INACTIVE'].includes(data.status)) throw new AppError('Thông tin gán thiết bị cho tầng không hợp lệ',400);
    for(const k of ['total_rows','total_columns'])if(data[k]!=null) {
     data[k]=positive(data[k],k);
@@ -208,7 +226,16 @@ function createService(repo=repository, publisher=mqtt, command=(...args)=>requi
      throw error;
     }
    };
-   if(!value)return write(null);
+   if(!value)return repo.transaction(async()=>{
+    const room=await repo.one('SELECT room_id FROM cultivation_rooms WHERE room_id=$1 FOR KEY SHARE',[data.room_id]);
+    if(!room)throw new AppError('Không tìm thấy phòng trồng',404);
+    const masters=await repo.rows(`SELECT id FROM iot_masters WHERE cultivation_room_id=$1
+     AND ($2::int IS NULL OR id=$2) LIMIT 2 FOR SHARE`,[room.room_id,data.master_id??null]);
+    if(!masters.length)throw new AppError(data.master_id?'Master không thuộc phòng này':'Phòng chưa được gán master',409);
+    if(masters.length>1)throw new AppError('Phòng có nhiều master, cần chỉ định master_id',409);
+    data.master_id=masters[0].id;
+    return write(null);
+   });
    const id=positive(value);return repo.lockFloor(id,async()=>{const f=await repo.floor(id);return repo.lockChannel(f.master_id,f.misting_ssr_channel,()=>write(id));});
   },
   async generateTrays(value) {

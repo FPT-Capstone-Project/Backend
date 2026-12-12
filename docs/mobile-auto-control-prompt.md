@@ -25,7 +25,8 @@ Prefix `F = /api/iot/floors/{floorId}`:
 
 - `GET /api/iot/floors`: danh sách tầng và mapping.
 - `POST /api/iot/floors`, `PUT F`: tạo/sửa mapping. Gửi đủ `room_id`,
-  `floor_number`, `floor_name`, `master_id`, `node_address`, `misting_ssr_channel`.
+  `floor_number`, `floor_name`, `node_address`, `misting_ssr_channel`.
+  Khi tạo, backend tự lấy master của phòng. Gửi thêm `master_id` nếu phòng có nhiều master hoặc khi sửa tầng.
   `status` là ACTIVE/INACTIVE. Tùy chọn `total_rows`, `total_columns`:
   1–32767 hoặc null; bỏ trường khi sửa sẽ giữ kích thước hiện tại.
 - `PUT F/trays/{trayId}`: gán khay cùng phòng. Body tùy chọn
