@@ -85,8 +85,8 @@ router.get(
  * /api/shipments/{id}/details:
  *   patch:
  *     tags: [Shipments]
- *     summary: Save shipping details and dispatch a pending cultivation delivery
- *     description: Admins and Farm Operators dispatch a cultivation DELIVERY shipment by submitting its details while PENDING. The backend sets SHIPPED and records the handoff time. For other orders, this endpoint updates details without changing status.
+ *     summary: Save parcel measurements or manual shipping details
+ *     description: For a recorded cultivation DELIVERY harvest, saves the parcel and keeps the shipment PENDING until GHN reports pickup. Changing the parcel invalidates an existing quote and approval. Manual shipments accept carrier, tracking, fee and handoff details.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path
@@ -101,11 +101,13 @@ router.get(
  *             anyOf:
  *               - title: Cultivation delivery
  *                 type: object
- *                 required: [carrier, shippingFee]
+ *                 additionalProperties: false
+ *                 required: [weight, length, width, height]
  *                 properties:
- *                   carrier: { type: string, minLength: 1, maxLength: 100 }
- *                   trackingCode: { type: string, maxLength: 150 }
- *                   shippingFee: { type: number, minimum: 0, maximum: 9999999999.99 }
+ *                   weight: { type: integer, minimum: 1, maximum: 50000, description: Grams, example: 10000 }
+ *                   length: { type: integer, minimum: 1, maximum: 200, description: Centimeters, example: 40 }
+ *                   width: { type: integer, minimum: 1, maximum: 200, description: Centimeters, example: 30 }
+ *                   height: { type: integer, minimum: 1, maximum: 200, description: Centimeters, example: 25 }
  *               - title: Other shipments
  *                 type: object
  *                 required: [carrier, trackingCode, shippingFee, shippedAt]
@@ -116,12 +118,12 @@ router.get(
  *                   shippedAt: { type: string, format: date-time, nullable: true }
  *                   deliveredAt: { type: string, format: date-time, nullable: true }
  *     responses:
- *       200: { description: Shipment details saved with SHIPPED status for cultivation delivery }
+ *       200: { description: Shipment details saved. Cultivation delivery remains PENDING. }
  *       400: { description: Invalid shipment details or timestamp order }
  *       401: { description: Missing or invalid JWT token }
  *       403: { description: Admin or Farm Operator role required }
  *       404: { description: Shipment not found }
- *       409: { description: Shipment is ineligible for dispatch or the timestamp update conflicts with its status }
+ *       409: { description: Shipment is ineligible for packaging or the timestamp conflicts with its status }
  */
 router.patch('/:id/details', adminOrFarmOperator, shipmentController.updateDetails);
 
@@ -131,7 +133,7 @@ router.patch('/:id/details', adminOrFarmOperator, shipmentController.updateDetai
  *   patch:
  *     tags: [Shipments]
  *     summary: Update a shipment status for Admin and Farm Operators
- *     description: Cultivation deliveries become SHIPPED through the details endpoint and DELIVERED through receipt confirmation. Cancellation records a failed delivery. A return clears the delivery result. Staff can use this endpoint for supported cancellation or return transitions.
+ *     description: GHN reports pickup and transit for cultivation deliveries. Receipt confirmation records DELIVERED. Staff can use this endpoint for supported cancellation or return transitions.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path
@@ -193,7 +195,7 @@ router.patch('/:id/confirm-received', authenticate, authorizeRoles(1, 2, 3), shi
  *   post:
  *     tags: [Shipments]
  *     summary: Calculate and save a GHN delivery quote
- *     description: Validates the destination against GHN master data, calculates the fee for a recorded DELIVERY harvest, and creates a 24-hour quote revision. A new quote invalidates earlier approvals.
+ *     description: Quotes the configured farm pickup address, the customer's saved delivery snapshot and the saved parcel. Both GHN address flags are true. Omitting the body uses the default delivery instruction. A new revision expires after 24 hours and requires Farm approval.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path
@@ -201,49 +203,14 @@ router.patch('/:id/confirm-received', authenticate, authorizeRoles(1, 2, 3), shi
  *         required: true
  *         schema: { type: integer, minimum: 1 }
  *     requestBody:
- *       required: true
  *       content:
  *         application/json:
  *           schema:
  *             type: object
- *             required: [destination, weight, length, width, height, items, requiredNote, serviceTypeId]
+ *             additionalProperties: false
  *             properties:
- *               destination:
- *                 type: object
- *                 description: Use provinceId, districtId and wardCode for the legacy catalog, or provinceId and wardId for the new catalog.
- *                 properties:
- *                   provinceId: { type: integer, example: 202 }
- *                   districtId: { type: integer, example: 1444 }
- *                   wardCode: { type: string, example: '20308' }
- *                   wardId: { type: integer, example: 1003646 }
- *               weight: { type: integer, minimum: 1, maximum: 50000, description: Parcel weight in grams, example: 800 }
- *               length: { type: integer, minimum: 1, maximum: 200, description: Parcel length in centimeters, example: 20 }
- *               width: { type: integer, minimum: 1, maximum: 200, description: Parcel width in centimeters, example: 15 }
- *               height: { type: integer, minimum: 1, maximum: 200, description: Parcel height in centimeters, example: 10 }
- *               serviceTypeId: { type: integer, enum: [2, 5], example: 2 }
- *               requiredNote: { type: string, enum: [KHONGCHOXEMHANG, CHOXEMHANGKHONGTHU, CHOTHUHANG], example: CHOXEMHANGKHONGTHU }
- *               items:
- *                 type: array
- *                 minItems: 1
- *                 items:
- *                   type: object
- *                   required: [name, quantity]
- *                   properties:
- *                     name: { type: string, maxLength: 512, example: Fresh mushrooms }
- *                     quantity: { type: integer, minimum: 1, example: 1 }
- *                     weight: { type: integer, description: Required for serviceTypeId 5, example: 800 }
- *                     length: { type: integer, description: Required for serviceTypeId 5, example: 20 }
- *                     width: { type: integer, description: Required for serviceTypeId 5, example: 15 }
- *                     height: { type: integer, description: Required for serviceTypeId 5, example: 10 }
- *           example:
- *             destination: { provinceId: 202, districtId: 1444, wardCode: '20308' }
- *             weight: 800
- *             length: 20
- *             width: 15
- *             height: 10
- *             serviceTypeId: 2
- *             requiredNote: CHOXEMHANGKHONGTHU
- *             items: [{ name: Fresh mushrooms, quantity: 1 }]
+ *               requiredNote: { type: string, enum: [KHONGCHOXEMHANG, CHOXEMHANGKHONGTHU, CHOTHUHANG], default: KHONGCHOXEMHANG }
+ *           example: {}
  *     responses:
  *       200:
  *         description: Quote saved. The fee is in VND and expires after 24 hours.
@@ -255,7 +222,7 @@ router.patch('/:id/confirm-received', authenticate, authorizeRoles(1, 2, 3), shi
  *       403: { description: Admin or Farm Operator role required }
  *       404: { description: Shipment not found }
  *       409: { description: Shipment is ineligible or an unresolved GHN order attempt exists }
- *       422: { description: GHN destination or route rejected }
+ *       422: { description: Structured delivery address or parcel is missing, or GHN rejected the route }
  *       503: { description: GHN configuration or service unavailable }
  */
 router.post('/:id/ghn/quote', adminOrFarmOperator, shipmentController.quoteGhn);
@@ -266,7 +233,7 @@ router.post('/:id/ghn/quote', adminOrFarmOperator, shipmentController.quoteGhn);
  *   post:
  *     tags: [Shipments]
  *     summary: Approve a current GHN quote
- *     description: Farm Operator approval is recorded against the supplied quote revision while the quote remains within its 24-hour validity period.
+ *     description: Farm Operator approval applies to the supplied quote revision for 24 hours from the quote. Changes to the farm address, customer address or parcel require a fresh quote.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path
@@ -304,7 +271,7 @@ router.post('/:id/ghn/approve', authenticate, authorizeRoles(2), shipmentControl
  *   post:
  *     tags: [Shipments]
  *     summary: Create or reconcile a GHN order
- *     description: Requires a valid approved quote. The backend persists and reuses a client_order_code, checks GHN Order Info when an earlier result is uncertain, and creates with payment_type_id 2 and cod_amount 0. GHN-reported delivery fees are not treated as paid.
+ *     description: Uses the approved pickup, delivery and parcel snapshots with both GHN two-level address flags set to true, payment_type_id 2 and cod_amount 0. The backend reuses client_order_code and checks GHN Order Info after uncertain outcomes. The customer pays GHN at delivery.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path

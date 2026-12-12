@@ -1,6 +1,8 @@
 const { randomUUID } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const AppError = require('../utils/app-error');
 const { withGhnTransaction, linkGhnOrder, applyGhnStatus, hasOpenGhnOrder } = require('./shipment.model');
+const { getFarmConfig, isAddressId } = require('../services/deliveryAddress.service');
 
 const quoteLifetimeMs = 24 * 60 * 60 * 1000;
 const createLeaseMs = 15 * 1000;
@@ -9,13 +11,14 @@ async function lockShipment(client, id) {
   const { rows: [shipment] } = await client.query(
     `SELECT sh.*, o.status AS order_status, s.status AS session_status,
             hr.status AS request_status, hr.harvest_method, h.status AS harvest_status,
-            h.harvested_by, h.usable_weight_kg,
+            h.harvested_by, h.usable_weight_kg, mt.name AS product_name,
             EXISTS (SELECT 1 FROM shipments old WHERE old.order_id = sh.order_id
               AND old.shipment_id <> sh.shipment_id AND old.ghn_order_state IN
                 ('CREATING', 'CREATE_UNKNOWN', 'CREATED', 'CANCELLING', 'CANCEL_UNKNOWN')
               AND old.status <> 'RETURNED') AS other_ghn_order
      FROM shipments sh JOIN orders o ON o.order_id = sh.order_id
      LEFT JOIN cultivation_sessions s ON s.order_id = sh.order_id
+     LEFT JOIN mushroom_types mt ON mt.mushroom_type_id = s.mushroom_type_id
      LEFT JOIN harvest_requests hr ON hr.harvest_request_id = sh.harvest_request_id AND hr.session_id = s.session_id
      LEFT JOIN harvests h ON h.session_id = s.session_id AND h.harvest_request_id = hr.harvest_request_id
      WHERE sh.shipment_id = $1 FOR UPDATE OF sh`,
@@ -36,6 +39,14 @@ function assertEligible(shipment) {
     || !/^\+?\d{7,15}$/.test(shipment.recipient_phone?.replace(/[ ().-]/g, ''))) {
     throw new AppError('Shipment recipient and address are incomplete', 422, 'GHN_RECIPIENT');
   }
+  const delivery = shipment.shipping_details?.delivery_address;
+  if (!delivery || !isAddressId(delivery.province_id) || !isAddressId(delivery.ward_id)
+    || !delivery.ward_name || !delivery.province_name || !delivery.address_line
+    || delivery.full_address !== shipment.address || delivery.recipient_name !== shipment.recipient_name
+    || delivery.recipient_phone !== shipment.recipient_phone) {
+    throw new AppError('This shipment requires a normalized customer delivery address before quoting',
+      422, 'GHN_ADDRESS_SNAPSHOT_REQUIRED');
+  }
 }
 
 function assertConfigScope(saved, scope) {
@@ -51,8 +62,11 @@ function assertQuote(shipment, revision, scope, approved) {
     || shipment.revision !== revision || quote.revision !== revision || quote.scope !== scope
     || !(Date.parse(quote.expires_at) > Date.now()) || quote.harvest_request_id !== shipment.harvest_request_id
     || quote.usable_weight_kg !== String(shipment.usable_weight_kg)
-    || quote.body?.to_address !== shipment.address || quote.body?.to_name !== shipment.recipient_name
-    || quote.body?.to_phone !== shipment.recipient_phone.replace(/[ ().-]/g, '')
+    || quote.body?.is_new_from_address !== true || quote.body?.is_new_to_address !== true
+    || quote.from_config !== getFarmConfig().fingerprint
+    || !isDeepStrictEqual(quote.pickup_address, shipment.shipping_details.pickup_address)
+    || !isDeepStrictEqual(quote.delivery_address, shipment.shipping_details.delivery_address)
+    || !isDeepStrictEqual(quote.parcel, shipment.shipping_details.parcel)
     || (approved && (shipment.approval_status !== 'APPROVED' || shipment.approval_revision !== revision))) {
     throw new AppError('A current GHN quote and Farm approval are required', 409, 'GHN_QUOTE_STALE');
   }
@@ -68,20 +82,23 @@ async function getQuoteShipment(id) {
   });
 }
 
-async function saveQuote(expected, scope, body, total) {
+async function saveQuote(expected, scope, details, total) {
   return withGhnTransaction(async (client) => {
     const shipment = await lockShipment(client, expected.shipment_id);
     assertEligible(shipment);
     if (hasOpenGhnOrder(shipment) || shipment.revision !== expected.revision
       || shipment.address !== expected.address || shipment.recipient_name !== expected.recipient_name
       || shipment.recipient_phone !== expected.recipient_phone || shipment.harvest_request_id !== expected.harvest_request_id
-      || shipment.usable_weight_kg !== expected.usable_weight_kg) {
+      || shipment.usable_weight_kg !== expected.usable_weight_kg || shipment.product_name !== expected.product_name
+      || details.from_config !== getFarmConfig().fingerprint
+      || !isDeepStrictEqual(details.delivery_address, shipment.shipping_details.delivery_address)
+      || !isDeepStrictEqual(details.parcel, shipment.shipping_details.parcel)) {
       throw new AppError('Shipment changed while GHN calculated the quote', 409, 'GHN_QUOTE_STALE');
     }
     const revision = shipment.revision + 1;
     const expiresAt = new Date(Date.now() + quoteLifetimeMs).toISOString();
     const quote = {
-      revision, scope, body, expires_at: expiresAt, harvest_request_id: shipment.harvest_request_id,
+      ...details, revision, scope, expires_at: expiresAt, harvest_request_id: shipment.harvest_request_id,
       usable_weight_kg: String(shipment.usable_weight_kg),
     };
     await client.query(
@@ -89,9 +106,10 @@ async function saveQuote(expected, scope, body, total) {
          shipping_fee_confirmed_at = NULL, approval_status = 'PENDING', approved_at = NULL, approved_by = NULL,
          approval_revision = NULL, ghn_order_state = 'NOT_CREATED', ghn_create_reference = NULL,
          shipping_fee_payment_status = COALESCE(shipping_fee_payment_status, 'UNVERIFIED'),
-         shipping_details = jsonb_set(COALESCE(shipping_details, '{}'::jsonb) - 'ghn_create', '{ghn_quote}', $4::jsonb)
+         shipping_details = (shipping_details - 'ghn_create')
+           || jsonb_build_object('ghn_quote', $4::jsonb, 'pickup_address', $5::jsonb)
        WHERE shipment_id = $1`,
-      [shipment.shipment_id, revision, total, quote],
+      [shipment.shipment_id, revision, total, quote, details.pickup_address],
     );
     return { shipmentId: shipment.shipment_id, revision, estimatedShippingFee: total, expiresAt, approvalStatus: 'PENDING' };
   });

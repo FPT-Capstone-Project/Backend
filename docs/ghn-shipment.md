@@ -2,32 +2,74 @@
 
 ## API
 
-Ba endpoint dùng JWT hiện có. Toàn bộ quy trình bắt đầu từ Shipment của một Harvest DELIVERY đã ghi nhận sản lượng sử dụng. Hệ thống lấy tên, số điện thoại và địa chỉ đầy đủ từ Shipment. Shop GHN cung cấp địa chỉ lấy hàng mặc định, nên địa chỉ đăng ký của Shop phải là địa chỉ Farm thực tế.
+Flutter dùng JWT để đọc `GET /api/ghn/master-data/provinces` và `GET /api/ghn/master-data/provinces/:provinceId/wards`. Mỗi phản hồi trả `data` chứa `_id` và `name` của địa giới đang hoạt động. Backend dùng danh mục GHN v3 và cache một giờ. [Get Province (New)](https://developer.ghn.vn/vi/docs/master-data/get-province-new) · [Get Ward (New)](https://developer.ghn.vn/vi/docs/master-data/get-ward-new)
+
+Customer lưu mặc định qua `PATCH /api/users/me` với `deliveryAddressDetails: { provinceId, wardId, addressLine }`. `GET /api/users/me` trả `delivery_address_details` gồm mã, tên chuẩn và địa chỉ đầy đủ. Khi chọn DELIVERY, `POST /api/harvest-requests` và `PATCH /api/harvest-requests/:id` nhận `alternateDeliveryAddress` tùy chọn cùng cấu trúc và có thể thêm `recipientPhone`. Backend lấy tên từ Profile, dùng số điện thoại Profile nếu khách không gửi số khác, và lưu snapshot riêng cho yêu cầu. Lỗi `DELIVERY_PROFILE_ADDRESS_REQUIRED` yêu cầu khách chuẩn hóa địa chỉ mặc định.
+
+Khi Farm ghi nhận sản lượng, Shipment PENDING sao chép snapshot địa chỉ khách và lưu địa chỉ lấy hàng từ `GHN_FROM_*`. Cần chuẩn hóa yêu cầu cũ chỉ có địa chỉ text trước khi ghi nhận sản lượng để có snapshot GHN. Các shipment cũ đã ghi nhận sản lượng và thiếu snapshot trả `GHN_ADDRESS_SNAPSHOT_REQUIRED` khi báo giá.
 
 | Endpoint | Quyền | Body |
 | --- | --- | --- |
-| `POST /api/shipments/:id/ghn/quote` | Farm Operator, Admin | Địa chỉ theo danh mục GHN, kiện hàng và hướng dẫn giao |
+| `PATCH /api/shipments/:id/details` | Farm Operator, Admin | `{"weight":10000,"length":40,"width":30,"height":25}` |
+| `POST /api/shipments/:id/ghn/quote` | Farm Operator, Admin | `{}` hoặc `{"requiredNote":"CHOXEMHANGKHONGTHU"}` |
 | `POST /api/shipments/:id/ghn/approve` | Farm Operator | `{"revision":2}` |
 | `POST /api/shipments/:id/ghn/create` | Farm Operator, Admin | `{}` hoặc body rỗng |
 
-Ví dụ body báo giá với địa chỉ ba cấp.
+Payload Calculate Fee gửi GHN dùng địa chỉ lấy hàng, địa chỉ nhận và kiện đã lưu. Ví dụ:
 
 ```json
 {
-  "destination": { "provinceId": 202, "districtId": 1444, "wardCode": "20308" },
-  "weight": 800,
-  "length": 20,
-  "width": 15,
-  "height": 10,
-  "serviceTypeId": 2,
-  "requiredNote": "CHOXEMHANGKHONGTHU",
-  "items": [{ "name": "Nấm tươi", "quantity": 1 }]
+  "is_new_from_address": true,
+  "from_ward_id_v2": 1003575,
+  "from_address_v2": "Cầu Vồng, Phường Long Bình, Hồ Chí Minh",
+  "is_new_to_address": true,
+  "to_ward_id_v2": 1003646,
+  "to_address_v2": "15 Thùy Vân, Phường Vũng Tàu, Hồ Chí Minh",
+  "service_type_id": 2,
+  "weight": 10000,
+  "length": 40,
+  "width": 30,
+  "height": 25,
+  "insurance_value": 0,
+  "cod_value": 0
 }
 ```
 
-Địa chỉ hai cấp dùng `destination: { "provinceId": 1000001, "wardId": 1003646 }` với ID do GHN cấp. Backend lấy tên chuẩn từ danh mục để gửi Create Order và dùng ID tương ứng để tính phí. Khối lượng dùng gram, kích thước dùng centimet. Service type 2 áp dụng cho kiện dưới 20 kg. Service type 5 yêu cầu kích thước và khối lượng trên từng item, với tổng khối lượng item bằng khối lượng kiện. `requiredNote` nhận `KHONGCHOXEMHANG`, `CHOXEMHANGKHONGTHU` hoặc `CHOTHUHANG`. [Create Order](https://developer.ghn.vn/en/docs/order/create), [Calculate Fee](https://developer.ghn.vn/en/docs/order/calculate-fee), [Get Ward (New)](https://developer.ghn.vn/en/docs/master-data/get-ward-new)
+Khối lượng dùng gram, kích thước dùng centimet. Backend chọn dịch vụ 2 cho kiện dưới 20 kg và 5 từ 20 kg trở lên. Với dịch vụ 5, `items` chứa tên loại nấm của phiên trồng, số kiện là 1 và toàn bộ số đo của kiện đó. GHN xác nhận dịch vụ theo tuyến khi tính phí. `requiredNote` mặc định là `KHONGCHOXEMHANG` và có thể chọn `CHOXEMHANGKHONGTHU` hoặc `CHOTHUHANG`. [Calculate Fee](https://developer.ghn.vn/vi/docs/order/calculate-fee)
 
-Báo giá trả HTTP 200 với `data.shipmentId`, `revision`, `estimatedShippingFee` tính bằng VND, `expiresAt` và `approvalStatus`. Mỗi báo giá mới tăng revision và đặt lại phê duyệt. Báo giá có hiệu lực 24 giờ. API phê duyệt trả các trường tương tự với `approvalStatus: "APPROVED"`.
+Báo giá trả HTTP 200 với `data.shipmentId`, `revision`, `estimatedShippingFee` tính bằng VND, `expiresAt` và `approvalStatus`. Báo giá có hiệu lực 24 giờ. Thay đổi địa chỉ hoặc kiện yêu cầu báo giá và phê duyệt lại. API phê duyệt trả các trường tương tự với `approvalStatus: "APPROVED"`.
+
+Payload Create Order lấy các giá trị từ báo giá đã duyệt, bao gồm:
+
+```json
+{
+  "is_new_from_address": true,
+  "from_name": "SmartMush Farm",
+  "from_phone": "0379896749",
+  "from_address": "Cầu Vồng, Phường Long Bình, Hồ Chí Minh",
+  "from_ward_name": "Phường Long Bình",
+  "from_province_name": "Hồ Chí Minh",
+  "is_new_to_address": true,
+  "to_name": "Nguyen Van A",
+  "to_phone": "0901234567",
+  "to_address": "15 Thùy Vân, Phường Vũng Tàu, Hồ Chí Minh",
+  "to_ward_name": "Phường Vũng Tàu",
+  "to_province_name": "Hồ Chí Minh",
+  "weight": 10000,
+  "length": 40,
+  "width": 30,
+  "height": 25,
+  "service_type_id": 2,
+  "items": [{ "name": "Nấm bào ngư", "quantity": 1 }],
+  "required_note": "KHONGCHOXEMHANG",
+  "insurance_value": 0,
+  "client_order_code": "sm-<uuid>",
+  "payment_type_id": 2,
+  "cod_amount": 0
+}
+```
+
+[Create Order](https://developer.ghn.vn/vi/docs/order/create)
 
 Create Order trả HTTP 200 khi có liên kết xác thực.
 
@@ -48,12 +90,12 @@ Create Order trả HTTP 200 khi có liên kết xác thực.
 
 Webhook `POST /api/webhooks/ghn` tiếp tục xử lý `create`, `switch_status`, `update_fee`, `update_payment_type` và `update_weight`. Khi callback đến trước phản hồi Create Order, Backend đối chiếu mã đơn, Shop và tham chiếu với Order Info trước khi liên kết. Hủy đơn GHN trước khi lấy hàng qua quy trình GHN hiện có và chờ xác minh trạng thái hủy trước khi đặt lại. [Webhook GHN](https://developer.ghn.dev/en/docs/webhook/callback-order-status), [Cancel Order](https://developer.ghn.vn/en/docs/order/cancel)
 
-Với Shipment GHN, `PATCH /api/shipments/:id/confirm-received` yêu cầu GHN đang báo `delivered` và có bằng chứng cho mã GHN hiện tại. Customer chỉ xác nhận Shipment của mình. Farm Operator gửi `{"deliveryVerified":true}` sau khi xác minh. GHN thu phí vận chuyển theo cơ chế người nhận trả cho shipper, với `payment_type_id = 2` và `cod_amount = 0`. Trạng thái thanh toán phí vận chuyển vẫn chờ bằng chứng thu phí.
+Lưu kiện giữ Shipment PENDING. GHN `picked` chuyển Shipment sang SHIPPED, `delivering` chuyển sang IN_TRANSIT, và `delivered` ghi nhận báo cáo của hãng vận chuyển. `PATCH /api/shipments/:id/confirm-received` yêu cầu bằng chứng giao của mã GHN hiện tại. Customer chỉ xác nhận Shipment của mình. Farm Operator gửi `{"deliveryVerified":true}` sau khi xác minh. Admin có thể xác nhận ngay khi GHN báo `delivered`, kèm `verificationNote`. GHN thu phí theo cơ chế người nhận trả cho shipper và trạng thái thanh toán vẫn chờ bằng chứng thu phí.
 
 ## Azure Staging
 
-1. Xác nhận Web App hoặc slot Staging độc lập và `DATABASE_URL` trỏ tới PostgreSQL Staging. Schema phải có các cột GHN và bảng `shipment_events` của Migration 046.
-2. Đặt `GHN_BASE_URL=https://dev-online-gateway.ghn.vn`, `GHN_TOKEN`, `GHN_SHOP_ID` và `GHN_WEBHOOK_SECRET` của Staging trong cấu hình ứng dụng. App dùng `npm start`. Workflow `main_mcms.yml` hiện trỏ đến slot Production của MCMS.
+1. Xác nhận Web App hoặc slot Staging độc lập và `DATABASE_URL` trỏ tới PostgreSQL Staging. Schema đã có các đối tượng GHN của 046 cần áp dụng forward migration `050_add_delivery_address_snapshots.sql` để thêm hai cột JSONB và đồng bộ ràng buộc audit với quyền xác nhận của Admin.
+2. Đặt `GHN_BASE_URL=https://dev-online-gateway.ghn.vn`, `GHN_TOKEN`, `GHN_SHOP_ID` và `GHN_WEBHOOK_SECRET` của Staging cùng các biến `GHN_FROM_*` trong `.env.example`. App dùng `npm start`. Workflow `main_mcms.yml` hiện trỏ đến slot Production của MCMS.
 3. Trong GHN Staging Developer Portal, cấu hình URL HTTPS của Web App hoặc slot Staging với đường dẫn `/api/webhooks/ghn`, header `X-Webhook-Secret` và năm sự kiện ở trên.
 4. Tạo một Shipment DELIVERY thử nghiệm, báo giá, phê duyệt và tạo đơn. Gọi lại API Create Order để kiểm chứng cùng mã đơn. Kiểm tra callback, `shipment_events`, bước xác nhận nhận hàng và trạng thái thanh toán phí. [Cấu hình webhook Staging](https://developer.ghn.dev/en/docs/webhook/callback-order-status)
 

@@ -1,6 +1,7 @@
 const AppError = require('../utils/app-error');
 const ghn = require('./ghnClient.service');
 const model = require('../models/ghnShipment.model');
+const { resolveFarmPickup } = require('./deliveryAddress.service');
 const { parseTime, statuses, assessStatus } = require('./ghnWebhook.service');
 
 const requiredNotes = new Set(['KHONGCHOXEMHANG', 'CHOXEMHANGKHONGTHU', 'CHOTHUHANG']);
@@ -17,59 +18,68 @@ function positiveInt(value, max = 2147483647) {
 }
 
 function parcelDimensions(parcel) {
+  assertFields(parcel, ['weight', 'length', 'width', 'height']);
   if (!positiveInt(parcel.weight, 50000) || !['length', 'width', 'height'].every((key) => positiveInt(parcel[key], 200))) {
     throw new AppError('Valid parcel weight and all three dimensions are required', 400);
   }
   return { weight: parcel.weight, length: parcel.length, width: parcel.width, height: parcel.height };
 }
 
-function normalizeQuote(body) {
-  assertFields(body, ['destination', 'weight', 'length', 'width', 'height', 'items', 'requiredNote', 'serviceTypeId']);
-  const { destination, items, requiredNote, serviceTypeId } = body;
-  assertFields(destination, ['provinceId', 'districtId', 'wardCode', 'wardId']);
-  const { provinceId, districtId, wardCode, wardId } = destination;
-  const validWard = wardId === undefined
-    ? positiveInt(districtId) && typeof wardCode === 'string' && /^[A-Za-z0-9]{1,20}$/.test(wardCode)
-    : positiveInt(wardId) && districtId === undefined && wardCode === undefined;
-  if (!positiveInt(provinceId) || !validWard) throw new AppError('Valid GHN destination IDs are required', 400);
-
-  const parcel = parcelDimensions(body);
-  if (![2, 5].includes(serviceTypeId) || (parcel.weight >= 20000 && serviceTypeId === 2)
-    || !requiredNotes.has(requiredNote) || !Array.isArray(items) || !items.length) {
-    throw new AppError('GHN service, delivery instruction and parcel items are required', 400);
-  }
-  const parcels = items.map((item) => {
-    assertFields(item, ['name', 'quantity', 'weight', 'length', 'width', 'height']);
-    if (typeof item.name !== 'string' || !item.name.trim() || item.name.length > 512 || !positiveInt(item.quantity)) {
-      throw new AppError('Each parcel item requires a name and positive quantity', 400);
-    }
-    const hasDimensions = ['weight', 'length', 'width', 'height'].some((key) => item[key] !== undefined);
-    const dimensions = serviceTypeId === 5 || hasDimensions ? parcelDimensions(item) : {};
-    return { name: item.name.trim(), quantity: item.quantity, ...dimensions };
-  });
-  if (serviceTypeId === 5 && parcels.reduce((sum, item) => sum + item.weight * item.quantity, 0) !== parcel.weight) {
-    throw new AppError('Total parcel weight must match the item weights for service type 5', 400);
-  }
-
-  return { destination, parcel: { ...parcel, service_type_id: serviceTypeId, items: parcels }, requiredNote };
-}
-
-async function quoteShipment(id, body) {
-  const { destination, parcel, requiredNote } = normalizeQuote(body);
+async function quoteShipment(id, body = {}) {
+  assertFields(body, ['requiredNote']);
+  const { requiredNote = 'KHONGCHOXEMHANG' } = body;
+  if (!requiredNotes.has(requiredNote)) throw new AppError('Invalid GHN delivery instruction', 400);
   const config = ghn.getConfig();
   const shipment = await model.getQuoteShipment(id);
+  const { delivery_address: delivery, parcel: savedParcel } = shipment.shipping_details;
+  if (!savedParcel) throw new AppError('Save package dimensions before quoting', 422, 'GHN_PARCEL_REQUIRED');
+  const parcel = parcelDimensions(savedParcel);
   if (parcel.weight < Math.ceil(Number(shipment.usable_weight_kg) * 1000)) {
     throw new AppError('Parcel weight cannot be lower than the recorded usable harvest weight', 400);
   }
-  const destinationFields = await ghn.resolveDestination(config, destination, shipment.address);
-  const total = await ghn.calculateFee(config, { ...parcel, ...destinationFields.fee });
-  return model.saveQuote(shipment, config.scope, {
+  if (!shipment.product_name?.trim() || shipment.product_name.length > 512) {
+    throw new AppError('The cultivation shipment requires a valid mushroom type name', 422, 'GHN_ITEM_REQUIRED');
+  }
+  const { pickup, fingerprint } = await resolveFarmPickup(config);
+  const serviceType = parcel.weight >= 20000 ? 5 : 2;
+  // Package details describe a single physical parcel for this harvest.
+  const items = [{ name: shipment.product_name.trim(), quantity: 1, ...(serviceType === 5 ? parcel : {}) }];
+  const feeRequest = {
     ...parcel,
-    ...destinationFields.create,
-    to_name: shipment.recipient_name,
-    to_phone: shipment.recipient_phone.replace(/[ ().-]/g, ''),
-    to_address: shipment.address,
+    is_new_from_address: true,
+    from_ward_id_v2: pickup.ward_id,
+    from_address_v2: pickup.full_address,
+    is_new_to_address: true,
+    to_ward_id_v2: delivery.ward_id,
+    to_address_v2: delivery.full_address,
+    service_type_id: serviceType,
+    insurance_value: 0,
+    cod_value: 0,
+    ...(serviceType === 5 ? { items } : {}),
+  };
+  const total = await ghn.calculateFee(config, feeRequest);
+  const createRequest = {
+    ...parcel,
+    items,
+    service_type_id: serviceType,
+    is_new_from_address: true,
+    from_name: pickup.name,
+    from_phone: pickup.phone,
+    from_address: pickup.full_address,
+    from_ward_name: pickup.ward_name,
+    from_province_name: pickup.province_name,
+    is_new_to_address: true,
+    to_name: delivery.recipient_name,
+    to_phone: delivery.recipient_phone,
+    to_address: delivery.full_address,
+    to_ward_name: delivery.ward_name,
+    to_province_name: delivery.province_name,
     required_note: requiredNote,
+    insurance_value: 0,
+  };
+  return model.saveQuote(shipment, config.scope, {
+    pickup_address: pickup, delivery_address: delivery, parcel, from_config: fingerprint,
+    fee_request: feeRequest, body: createRequest,
   }, total);
 }
 
@@ -145,4 +155,4 @@ async function createOrder(id, body, actor) {
   return { status: 200, data: resultFor(id, linked) };
 }
 
-module.exports = { quoteShipment, approveQuote, createOrder };
+module.exports = { quoteShipment, approveQuote, createOrder, parcelDimensions };

@@ -130,12 +130,12 @@ test('validates and normalizes pickup and delivery receiving requests', async ()
 
   assert.deepEqual(calls, [
     ['update', [6, {
-      harvestMethod: 'PICKUP', deliveryAddress: undefined,
+      harvestMethod: 'PICKUP', alternateDeliveryAddress: undefined,
       scheduledAt: '2026-10-26T09:00:00+07:00',
       customerNote: 'Please prepare a basket.',
     }, customer]],
     ['update', [6, {
-      harvestMethod: 'DELIVERY', deliveryAddress: undefined,
+      harvestMethod: 'DELIVERY', alternateDeliveryAddress: undefined,
       scheduledAt: undefined,
       customerNote: undefined,
     }, customer]],
@@ -150,9 +150,13 @@ test('validates and normalizes pickup and delivery receiving requests', async ()
   );
 });
 
-test('validates and trims delivery address input', async () => {
+test('validates alternate delivery address fields', async () => {
   const { service, calls } = loadHarvestRequestService();
-  await service.updateHarvestRequest(6, { harvestMethod: 'DELIVERY', deliveryAddress: '  Custom address  ' }, {});
-  assert.equal(calls[0][1][1].deliveryAddress, 'Custom address');
-  await assert.rejects(() => service.updateHarvestRequest(6, { harvestMethod: 'DELIVERY', deliveryAddress: 123 }, {}), { statusCode: 400 });
+  const alternateDeliveryAddress = { provinceId: 1000001, wardId: 1003575, addressLine: 'Custom address' };
+  await service.updateHarvestRequest(6, { harvestMethod: 'DELIVERY', alternateDeliveryAddress }, {});
+  assert.deepEqual(calls[0][1][1].alternateDeliveryAddress, alternateDeliveryAddress);
+  for (const body of [{ deliveryAddress: 'Legacy' }, { alternateDeliveryAddress: 123 },
+    { alternateDeliveryAddress: { ...alternateDeliveryAddress, recipientName: 'Client supplied' } }]) {
+    await assert.rejects(() => service.updateHarvestRequest(6, { harvestMethod: 'DELIVERY', ...body }, {}), { statusCode: 400 });
+  }
 });
