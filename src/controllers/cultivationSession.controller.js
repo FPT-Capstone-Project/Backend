@@ -43,6 +43,7 @@ async function adminAssignTrays(req, res) {
   const result = await cultivationSessionService.assignTraysForAdmin(
     req.params.sessionId,
     req.body || {},
+    req.user,
   );
   res.status(201).json({ message: 'Cultivation trays assigned successfully', data: result });
 }

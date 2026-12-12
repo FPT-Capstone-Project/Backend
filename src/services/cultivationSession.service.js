@@ -256,15 +256,16 @@ async function getAccessibleSessionId(sessionId, user) {
   return sessionIdNumber;
 }
 
-async function assignTraysForAdmin(sessionId, payload = {}) {
+async function assignTraysForAdmin(sessionId, payload = {}, user) {
   const id = parseId(sessionId, 'sessionId');
-  const result = await cultivationSessionModel.assignTraysForAdmin(
-    id,
-    {
-      floorId: parseId(payload.floorId ?? payload.floor_id, 'floorId'),
-      trayIds: parseTrayIds(payload.trayIds ?? payload.tray_ids),
-    },
-  );
+  const inspectedBy = user?.user_id === undefined ? undefined : parseId(user.user_id, 'userId');
+  const data = {
+    floorId: parseId(payload.floorId ?? payload.floor_id, 'floorId'),
+    trayIds: parseTrayIds(payload.trayIds ?? payload.tray_ids),
+  };
+  const result = inspectedBy === undefined
+    ? await cultivationSessionModel.assignTraysForAdmin(id, data)
+    : await cultivationSessionModel.assignTraysForAdmin(id, data, inspectedBy);
   cultivationRealtime.publishSessionUpdate(id, 'TRAYS_ASSIGNED', {
     status: result.status,
     harvestStatus: result.harvest_status,

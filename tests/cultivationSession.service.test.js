@@ -288,6 +288,12 @@ test('validates and delegates explicitly selected floor and trays', async () => 
 
   assert.equal(assignment.floor.floor_id, 2);
   assert.deepEqual(calls, [[7, { floorId: 2, trayIds: [10, 11] }]]);
+  await service.assignTraysForAdmin(
+    '7',
+    { floorId: '2', trayIds: ['10', 11] },
+    { user_id: '9' },
+  );
+  assert.deepEqual(calls.at(-1), [7, { floorId: 2, trayIds: [10, 11] }, 9]);
   await assert.rejects(
     () => service.assignTraysForAdmin('7', { floorId: 2, trayIds: [10, 10] }),
     { statusCode: 400 },

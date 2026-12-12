@@ -295,6 +295,45 @@ test('WF-03 concurrent requests cannot assign the same trays twice with a single
   } finally { await db.close(); }
 });
 
+test('assigning trays creates one initial FRUITING_INITIATION report per tray', async () => {
+  const db = await setupDatabase();
+  try {
+    const model = loadModel(db);
+    const assignment = await model.assignTraysForAdmin(
+      1,
+      { floorId: 1, trayIds: [1, 2] },
+      1,
+    );
+    const reports = await db.query(
+      `SELECT session_tray_id, inspected_by, growth_status, source
+       FROM cultivation_inspections
+       ORDER BY inspection_id`,
+    );
+    assert.deepEqual(
+      reports.rows.map((report) => ({
+        session_tray_id: report.session_tray_id,
+        inspected_by: report.inspected_by,
+        growth_status: report.growth_status,
+        source: report.source,
+      })),
+      assignment.assigned_trays.map((tray) => ({
+        session_tray_id: tray.session_tray_id,
+        inspected_by: 1,
+        growth_status: 'FRUITING_INITIATION',
+        source: 'AUTO',
+      })),
+    );
+
+    await model.createInspectionForAdmin(
+      assignment.assigned_trays[0].session_tray_id,
+      { mushroomCondition: 'NORMAL' },
+      1,
+    );
+  } finally {
+    await db.close();
+  }
+});
+
 test('WF-03 assigns only Farm Operator selected trays, activates cultivation, records maturity, and ends harvest-ready', async () => {
   const db = await setupDatabase();
   try {
@@ -370,6 +409,27 @@ test('WF-03 assigns only Farm Operator selected trays, activates cultivation, re
     assert.equal(
       Number((await db.query('SELECT progress_percent FROM cultivation_progress')).rows[0].progress_percent),
       55,
+    );
+    const initialReports = await db.query(
+      `SELECT session_tray_id, inspected_by, growth_status, notes, source
+       FROM cultivation_inspections
+       ORDER BY inspection_id`,
+    );
+    assert.deepEqual(
+      initialReports.rows.map((report) => ({
+        session_tray_id: report.session_tray_id,
+        inspected_by: report.inspected_by,
+        growth_status: report.growth_status,
+        notes: report.notes,
+        source: report.source,
+      })),
+      assignment.assigned_trays.map((tray) => ({
+        session_tray_id: tray.session_tray_id,
+        inspected_by: 2,
+        growth_status: 'FRUITING_INITIATION',
+        notes: 'Initial report created after tray assignment',
+        source: 'AUTO',
+      })),
     );
 
     const sessionTrayId = assignment.assigned_trays[0].session_tray_id;

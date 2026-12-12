@@ -112,11 +112,29 @@ async function setupDatabase() {
       question TEXT NOT NULL,
       diagnosis TEXT,
       solution TEXT,
+      knowledge_id BIGINT,
       status TEXT NOT NULL DEFAULT 'PENDING',
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       responded_at TIMESTAMPTZ,
       closed_at TIMESTAMPTZ,
       CHECK (status IN ('PENDING', 'IN_PROGRESS', 'ANSWERED', 'CLOSED'))
+    );
+    CREATE TABLE cultivation_knowledge_base (
+      knowledge_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      issue_type TEXT NOT NULL,
+      problem_title TEXT NOT NULL,
+      problem_description TEXT,
+      keywords TEXT[] NOT NULL DEFAULT '{}',
+      diagnosis TEXT,
+      solution TEXT NOT NULL,
+      severity TEXT,
+      approval_status TEXT NOT NULL DEFAULT 'PENDING_REVIEW',
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_by INTEGER,
+      approved_by INTEGER,
+      approved_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE TABLE disease_treatment_logs (
       treatment_log_id BIGSERIAL PRIMARY KEY,
@@ -226,6 +244,24 @@ function loadService(db) {
   return require('../src/services/diseaseManagement.service');
 }
 
+function loadKnowledgeService(db) {
+  const dbPath = require.resolve('../src/config/db');
+  const modelPath = require.resolve('../src/models/knowledgeBase.model');
+  const servicePath = require.resolve('../src/services/knowledgeBase.service');
+  const pool = {
+    connect: async () => ({
+      query: (query, values = []) => db.query(query, values),
+      release: () => {},
+    }),
+    query: (query, values = []) => db.query(query, values),
+  };
+  delete require.cache[dbPath];
+  delete require.cache[modelPath];
+  delete require.cache[servicePath];
+  require.cache[dbPath] = { exports: pool };
+  return require('../src/services/knowledgeBase.service');
+}
+
 const user = (userId, roleId) => ({ user_id: userId, role_id: roleId });
 
 test('WF-06 reports an issue from a tray QR token', async () => {
@@ -270,6 +306,197 @@ test('WF-06 reports an issue from a tray QR token', async () => {
     assert.deepEqual(images.rows.map(({ image_url }) => image_url), [
       'https://media.example/issue-photo.jpg',
     ]);
+  } finally {
+    await db.close();
+  }
+});
+
+test('WF-06 uses an approved knowledge-base solution for a similar issue', async () => {
+  const db = await setupDatabase();
+  try {
+    const service = loadService(db);
+    const knowledge = await db.query(
+      `INSERT INTO cultivation_knowledge_base (
+         issue_type, problem_title, problem_description, keywords,
+         solution, approval_status, is_active, created_by
+       )
+       VALUES (
+         'CONTAMINATION',
+         'Surface contamination on mushroom tray',
+         'A visible contamination patch appears on the growing surface.',
+         ARRAY['contamination', 'tray', 'surface'],
+         'Isolate the tray and improve ventilation.',
+         'APPROVED',
+         TRUE,
+         1
+       )
+       RETURNING knowledge_id`,
+    );
+    const issue = await service.createIssue(user(2, 2), {
+      sessionTrayId: 1,
+      inspectionId: 1,
+      issueType: 'CONTAMINATION',
+      title: 'Visible contamination area',
+      description: 'A contamination patch is visible on the tray surface.',
+      severity: 'HIGH',
+    });
+    const consultation = await service.createConsultation(user(2, 2), issue.issue_id, {
+      question: 'Please diagnose this visible tray contamination.',
+    });
+    const response = await service.respondToConsultation(user(4, 4), consultation.consultation_id, {
+      diagnosis: 'Likely surface contamination.',
+    });
+
+    assert.equal(response.status, 'CLOSED');
+    assert.equal(response.issue_status, 'RESOLVED');
+    assert.equal(response.completion_review.review_result, 'RESOLVED');
+    assert.equal(response.solution, 'Isolate the tray and improve ventilation.');
+    assert.equal(Number(response.knowledge_id), Number(knowledge.rows[0].knowledge_id));
+    assert.equal(
+      Number((await service.getConsultation(user(4, 4), consultation.consultation_id)).knowledge_id),
+      Number(knowledge.rows[0].knowledge_id),
+    );
+
+    const unmatchedIssue = await service.createIssue(user(2, 2), {
+      sessionTrayId: 1,
+      inspectionId: 1,
+      issueType: 'TEMPERATURE',
+      title: 'Unexpected temperature change',
+      description: 'The growing room became unusually warm.',
+    });
+    const unmatchedConsultation = await service.createConsultation(
+      user(2, 2),
+      unmatchedIssue.issue_id,
+      { question: 'What should I do about the temperature?' },
+    );
+    await assert.rejects(
+      service.respondToConsultation(user(4, 4), unmatchedConsultation.consultation_id, {
+        diagnosis: 'Temperature is outside the target range.',
+      }),
+      { statusCode: 400 },
+    );
+  } finally {
+    await db.close();
+  }
+});
+
+test('Knowledge-base management supports create, update, approve, search, match and deactivate', async () => {
+  const db = await setupDatabase();
+  try {
+    const diseaseService = loadService(db);
+    const knowledgeService = loadKnowledgeService(db);
+    const created = await knowledgeService.create(user(4, 4), {
+      issueType: 'CONTAMINATION',
+      problemTitle: 'Surface contamination on mushroom tray',
+      problemDescription: 'A visible patch appears on the growing surface.',
+      keywords: ['contamination', 'tray'],
+      diagnosis: 'Likely surface contamination.',
+      solution: 'Isolate the tray and improve ventilation.',
+      severity: 'HIGH',
+    });
+    assert.equal(created.approval_status, 'PENDING_REVIEW');
+    assert.equal(created.created_by, 4);
+    assert.equal((await knowledgeService.getById(user(4, 4), created.knowledge_id)).knowledge_id, created.knowledge_id);
+
+    const approved = await knowledgeService.approve(user(1, 1), created.knowledge_id);
+    assert.equal(approved.approval_status, 'APPROVED');
+    assert.equal(approved.approved_by, 1);
+
+    const updated = await knowledgeService.update(user(4, 4), created.knowledge_id, {
+      problemDescription: 'A visible contamination patch appears on the tray surface.',
+    });
+    assert.equal(updated.approval_status, 'PENDING_REVIEW');
+    assert.equal(updated.approved_by, null);
+
+    const reapproved = await knowledgeService.approve(user(1, 1), created.knowledge_id);
+    assert.equal(reapproved.approval_status, 'APPROVED');
+    const listed = await knowledgeService.list(user(4, 4), { page: 1, pageSize: 20 });
+    assert.ok(listed.records.some((record) => record.knowledge_id === created.knowledge_id));
+    assert.equal(listed.pagination.total, 1);
+
+    const vietnamese = await knowledgeService.create(user(4, 4), {
+      issueType: 'CONTAMINATION',
+      problemTitle: 'Phôi nấm bị nhiễm mốc xanh',
+      problemDescription: 'Quan sát thấy các vùng màu xanh xuất hiện trên bề mặt phôi, có thể lan rộng theo thời gian.',
+      keywords: ['mốc xanh', 'nhiễm mốc', 'phôi xanh', 'contamination', 'green mold'],
+      solution: 'Cô lập phôi và loại bỏ vật tư bị nhiễm.',
+      severity: 'HIGH',
+    });
+    await knowledgeService.approve(user(1, 1), vietnamese.knowledge_id);
+
+    const searchResults = await knowledgeService.search(user(4, 4), {
+      query: 'contamination',
+      approvalStatus: 'APPROVED',
+      isActive: true,
+    });
+    assert.ok(searchResults.some((record) => record.knowledge_id === created.knowledge_id));
+
+    const vietnameseMatches = await knowledgeService.matchProblem(user(4, 4), {
+      problemText: 'Phôi nấm bị nhiễm mốc xanh',
+    });
+    assert.equal(vietnameseMatches[0].knowledge_id, vietnamese.knowledge_id);
+    assert.equal(vietnameseMatches[0].solution, 'Cô lập phôi và loại bỏ vật tư bị nhiễm.');
+
+    const keywordOnlyMatches = await knowledgeService.matchProblem(user(4, 4), {
+      problemText: 'Phôi bị mốc xanh',
+    });
+    assert.equal(keywordOnlyMatches[0].knowledge_id, vietnamese.knowledge_id);
+    assert.equal(keywordOnlyMatches[0].match_score, 0.45);
+
+    const keywordIssue = await diseaseService.createIssue(user(2, 2), {
+      sessionTrayId: 1,
+      inspectionId: 1,
+      issueType: 'CONTAMINATION',
+      title: 'Vấn đề không rõ',
+      description: 'Cần kiểm tra.',
+      severity: 'HIGH',
+    });
+    const keywordConsultation = await diseaseService.createConsultation(
+      user(2, 2),
+      keywordIssue.issue_id,
+      { question: 'Phôi bị mốc xanh' },
+    );
+    const keywordResponse = await diseaseService.respondToConsultation(
+      user(4, 4),
+      keywordConsultation.consultation_id,
+      { diagnosis: 'Có dấu hiệu mốc xanh.' },
+    );
+    assert.equal(keywordResponse.solution, 'Cô lập phôi và loại bỏ vật tư bị nhiễm.');
+    assert.equal(Number(keywordResponse.knowledge_id), Number(vietnamese.knowledge_id));
+
+    const problemMatches = await knowledgeService.matchProblem(user(4, 4), {
+      problemText: 'A contamination patch is visible on the tray surface.',
+      issueType: 'CONTAMINATION',
+      limit: 5,
+    });
+    assert.equal(problemMatches[0].knowledge_id, created.knowledge_id);
+    assert.equal(problemMatches[0].solution, 'Isolate the tray and improve ventilation.');
+    assert.ok(problemMatches[0].match_score >= 0.45);
+
+    const noProblemMatch = await knowledgeService.matchProblem(user(4, 4), {
+      problemText: 'The room temperature is unusually high.',
+      issueType: 'TEMPERATURE',
+    });
+    assert.deepEqual(noProblemMatch, []);
+
+    const issue = await diseaseService.createIssue(user(2, 2), {
+      sessionTrayId: 1,
+      inspectionId: 1,
+      issueType: 'CONTAMINATION',
+      title: 'Surface contamination on mushroom tray',
+      description: 'A visible patch appears on the growing surface.',
+      severity: 'HIGH',
+    });
+    const matches = await knowledgeService.matchIssue(user(4, 4), issue.issue_id);
+    assert.equal(matches[0].knowledge_id, created.knowledge_id);
+    assert.ok(matches[0].match_score >= 0.45);
+
+    const deactivated = await knowledgeService.deactivate(user(1, 1), created.knowledge_id);
+    assert.equal(deactivated.is_active, false);
+    await assert.rejects(
+      knowledgeService.deactivate(user(4, 4), created.knowledge_id),
+      { statusCode: 403 },
+    );
   } finally {
     await db.close();
   }
@@ -355,17 +582,30 @@ test('WF-06 validates issue sources and enforces customer ownership through trea
       diagnosis: 'Likely surface contamination.',
       solution: 'Isolate the tray and improve ventilation.',
     });
-    assert.equal(response.status, 'ANSWERED');
+    assert.equal(response.status, 'CLOSED');
     const issueAfterResponse = await service.getIssue(user(2, 2), issue.issue_id);
-    assert.equal(issueAfterResponse.status, 'IN_PROGRESS');
+    assert.equal(issueAfterResponse.status, 'RESOLVED');
     assert.equal(issueAfterResponse.responding_expert_id, 6);
     assert.equal(
       (await service.getConsultation(user(4, 4), consultation.consultation_id)).status,
-      'ANSWERED',
+      'CLOSED',
     );
     await assert.rejects(
       service.resolveIssue(user(4, 4), issue.issue_id),
       { statusCode: 409 },
+    );
+
+    await db.query(
+      "UPDATE expert_consultations SET status = 'ANSWERED', closed_at = NULL WHERE consultation_id = $1",
+      [consultation.consultation_id],
+    );
+    await db.query(
+      "UPDATE cultivation_issues SET status = 'IN_PROGRESS', resolved_at = NULL, resolved_by = NULL WHERE issue_id = $1",
+      [issue.issue_id],
+    );
+    await db.query(
+      'DELETE FROM expert_treatment_reviews WHERE issue_id = $1 AND treatment_log_id IS NULL',
+      [issue.issue_id],
     );
 
     const treatmentCreatedAt = Date.now();
@@ -518,10 +758,10 @@ test('WF-06 allows an operator to add information while an expert is diagnosing'
       user(4, 4),
       consultation.consultation_id,
     );
-    assert.equal(updatedConsultation.status, 'ANSWERED');
+    assert.equal(updatedConsultation.status, 'CLOSED');
     assert.equal(updatedConsultation.messages.length, 4);
     assert.equal(updatedConsultation.messages.filter((m) => Number(m.sender_id) === 4).length, 2);
-    assert.equal(updatedConsultation.issue_status, 'IN_PROGRESS');
+    assert.equal(updatedConsultation.issue_status, 'RESOLVED');
   } finally {
     await db.close();
   }
@@ -542,6 +782,18 @@ test('WF-06 preserves two-way chat and photos until explicit resolution', async 
     await assert.rejects(service.addConsultationMessage(expert, id, { message: 'Not assigned' }), { statusCode: 403 });
     await service.assignConsultation(expert, id);
     await service.respondToConsultation(expert, id, { diagnosis: 'Contamination', solution: 'Isolate' });
+    await db.query(
+      "UPDATE expert_consultations SET status = 'ANSWERED', closed_at = NULL WHERE consultation_id = $1",
+      [id],
+    );
+    await db.query(
+      "UPDATE cultivation_issues SET status = 'IN_PROGRESS', resolved_at = NULL, resolved_by = NULL WHERE issue_id = $1",
+      [issue.issue_id],
+    );
+    await db.query(
+      'DELETE FROM expert_treatment_reviews WHERE issue_id = $1 AND treatment_log_id IS NULL',
+      [issue.issue_id],
+    );
     await service.addConsultationMessage(operator, id, {}, { originalname: 'close-up.jpg', mimetype: 'image/jpeg' });
     await service.addConsultationMessage(expert, id, { message: 'Keep monitoring' });
     await service.addConsultationMessage(expert, id, { message: 'Send another update tomorrow' });
@@ -729,8 +981,8 @@ test('WF-06 uses only tables and statuses in the supplied database', async () =>
     assert.equal(consultationDetail.messages.length, 3);
     assert.equal(consultationDetail.question, 'Please diagnose the issue.');
     assert.ok(consultationDetail.messages.some((m) => m.message === 'Added details.'));
-    assert.equal(consultationDetail.status, 'ANSWERED');
-    assert.equal(consultationDetail.issue_status, 'IN_PROGRESS');
+    assert.equal(consultationDetail.status, 'CLOSED');
+    assert.equal(consultationDetail.issue_status, 'RESOLVED');
     assert.equal(notifications.rows.length, 3);
   } finally {
     await db.close();

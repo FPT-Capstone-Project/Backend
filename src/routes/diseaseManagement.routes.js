@@ -1,5 +1,6 @@
 const express = require('express');
 const controller = require('../controllers/diseaseManagement.controller');
+const knowledgeController = require('../controllers/knowledgeBase.controller');
 const { authenticate } = require('../middlewares/auth.middleware');
 const mediaUpload = require('../middlewares/mediaUpload.middleware');
 
@@ -143,6 +144,16 @@ const router = express.Router();
  *     responses:
  *       201: { description: Consultation created and experts notified }
  *       409: { description: Issue already has an active consultation }
+ * /api/issues/{issueId}/match-knowledge:
+ *   post:
+ *     tags: [Disease Management]
+ *     summary: Find approved active knowledge entries matching an issue
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: issueId, required: true, schema: { type: integer } }
+ *     responses:
+ *       200: { description: Ranked knowledge matches }
+ *       404: { description: Issue not found }
  * /api/consultations:
  *   get:
  *     tags: [Disease Management]
@@ -178,6 +189,7 @@ const router = express.Router();
  *   patch:
  *     tags: [Disease Management]
  *     summary: Submit the expert diagnosis and solution
+ *     description: An approved active knowledge-base solution is used automatically when it matches the issue. Providing a solution closes the consultation and resolves the issue immediately. solution is only required when no match exists.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: path, name: consultationId, required: true, schema: { type: integer } }
@@ -187,13 +199,13 @@ const router = express.Router();
  *         application/json:
  *           schema:
  *             type: object
- *             required: [diagnosis, solution]
+ *             required: [diagnosis]
  *             properties:
  *               diagnosis: { type: string }
- *               solution: { type: string }
+ *               solution: { type: string, description: Required only when no approved knowledge-base solution matches }
  *               needsMoreInfo: { type: boolean, description: Keep consultation IN_PROGRESS and notify the operator to add information }
  *     responses:
- *       200: { description: Treatment plan marks the consultation ANSWERED and issue IN_PROGRESS; needsMoreInfo keeps both open for operator follow-up }
+ *       200: { description: A solution closes the consultation and resolves the issue; needsMoreInfo keeps the consultation open for operator follow-up }
  *       403: { description: Expert or Admin role required }
  * /api/consultations/{consultationId}/close:
  *   patch:
@@ -361,6 +373,7 @@ router.get('/issues/:issueId', authenticate, controller.getIssue);
 router.patch('/issues/:issueId/resolve', authenticate, controller.resolveIssue);
 router.post('/issues/:issueId/media', authenticate, mediaUpload.single('file'), controller.addIssueMedia);
 router.post('/issues/:issueId/consultations', authenticate, controller.createConsultation);
+router.post('/issues/:issueId/match-knowledge', authenticate, knowledgeController.matchIssue);
 
 router.get('/consultations', authenticate, controller.listConsultations);
 router.get('/consultations/:consultationId', authenticate, controller.getConsultation);

@@ -34,6 +34,7 @@ rootRouter.use('/cultivation-sessions', cultivationSessionRoutes);
 rootRouter.use('/environment-history', require('./cultivationEnvironmentHistory.routes'));
 rootRouter.use('/farm', require('./farm.routes'));
 rootRouter.use('/customer', require('./customerCultivation.routes'));
+rootRouter.use('/knowledge-base', require('./knowledgeBase.routes'));
 rootRouter.use('/', require('./diseaseManagement.routes'));
 rootRouter.use('/payments', paymentRoutes);
 rootRouter.use('/notifications', notificationRoutes);
