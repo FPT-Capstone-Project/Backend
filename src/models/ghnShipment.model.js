@@ -1,3 +1,4 @@
+const { publishOrderUpdate } = require('../socket');
 const { randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const AppError = require('../utils/app-error');
@@ -9,7 +10,7 @@ const createLeaseMs = 15 * 1000;
 
 async function lockShipment(client, id) {
   const { rows: [shipment] } = await client.query(
-    `SELECT sh.*, o.status AS order_status, s.status AS session_status,
+    `SELECT sh.*, o.user_id AS customer_id, o.status AS order_status, s.status AS session_status,
             hr.status AS request_status, hr.harvest_method, h.status AS harvest_status,
             h.harvested_by, h.usable_weight_kg, mt.name AS product_name,
             EXISTS (SELECT 1 FROM shipments old WHERE old.order_id = sh.order_id
@@ -116,11 +117,13 @@ async function saveQuote(expected, scope, details, total) {
 }
 
 async function approveQuote(id, revision, scope, actor) {
-  return withGhnTransaction(async (client) => {
+  let changedOrder;
+  const approved = await withGhnTransaction(async (client) => {
     const shipment = await lockShipment(client, id);
     const quote = assertQuote(shipment, revision, scope, false);
     if (hasOpenGhnOrder(shipment)) throw new AppError('An order already uses this quote', 409);
     if (shipment.approval_status !== 'APPROVED') {
+      changedOrder = shipment;
       await client.query(
         `UPDATE shipments SET approval_status = 'APPROVED', approved_at = CURRENT_TIMESTAMP, approved_by = $2,
            approval_revision = revision, shipping_fee_confirmed_at = CURRENT_TIMESTAMP WHERE shipment_id = $1`,
@@ -136,6 +139,8 @@ async function approveQuote(id, revision, scope, actor) {
     return { shipmentId: id, revision, approvalStatus: 'APPROVED',
       estimatedShippingFee: Number(shipment.estimated_shipping_fee), expiresAt: quote.expires_at };
   });
+  if (changedOrder) publishOrderUpdate(changedOrder.customer_id, changedOrder.order_id);
+  return approved;
 }
 
 async function recordAttempt(client, shipment, actor, kind, attempt, reference, payload = {}) {
