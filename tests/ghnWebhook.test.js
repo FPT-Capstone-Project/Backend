@@ -191,6 +191,23 @@ test('records carrier delivery separately and preserves customer and Farm receip
   assert.equal((await db.query('SELECT payment_status FROM orders')).rows[0].payment_status, 'PAID');
 });
 
+test('order owner sees the approved estimate before a GHN code and the latest carrier fee afterwards', async (t) => {
+  const { db, post } = await setup(t);
+  await db.exec('ALTER TABLE shipments ADD COLUMN address text, ADD COLUMN recipient_phone text, ADD COLUMN recipient_name text');
+  t.mock.method(require('../src/config/db'), 'query', db.query.bind(db));
+  const { findAllForOrder } = require('../src/models/shipment.model');
+  const owner = { user_id: 7, role_id: 3 };
+  const read = async () => (await findAllForOrder(13, owner)).shipments.find(row => row.shipment_id === 1);
+  await assert.rejects(findAllForOrder(13, { ...owner, user_id: 8 }), { statusCode: 404 });
+  assert.equal(Number((await read()).approved_estimated_fee), 18000);
+  assert.equal((await read()).ghn_actual_fee, null);
+  await post(event('create', 'ready_to_pick', 1));
+  await post(event('update_fee', 'picked', 4, { TotalFee: 23000 }));
+  assert.equal(Number((await read()).ghn_actual_fee), 23000);
+  await db.exec("UPDATE shipments SET approval_status='PENDING', approved_by=NULL, approved_at=NULL, approval_revision=NULL WHERE shipment_id=1");
+  assert.equal((await read()).approved_estimated_fee, null);
+});
+
 test('preserves the approved quote and unverified payment during fee, payer and weight updates', async (t) => {
   const { post, shipment, audit } = await setup(t);
   await post(event('create', 'ready_to_pick', 1));

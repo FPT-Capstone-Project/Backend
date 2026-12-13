@@ -73,12 +73,20 @@ async function create(shipmentData) {
   }
 }
 
+const ghnFeeColumns = `CASE WHEN sh.approval_status = 'APPROVED' AND sh.approval_revision = sh.revision
+    THEN sh.estimated_shipping_fee END AS approved_estimated_fee,
+  CASE WHEN sh.ghn_order_code IS NOT NULL THEN COALESCE(
+    CASE WHEN sh.shipping_details #>> '{ghn_webhook,order_code}' = sh.ghn_order_code
+      THEN sh.shipping_details #>> '{ghn_webhook,update_fee,actual_shipping_fee}' END,
+    sh.shipping_details #>> '{ghn_create,actual_shipping_fee}'
+  ) END AS ghn_actual_fee`;
+
 async function findAllForAdmin() {
   const result = await pool.query(
     `SELECT sh.shipment_id, sh.order_id,
             CONCAT('ORD-', sh.order_id) AS order_code,
             u.user_id AS customer_id, u.full_name AS customer_name,
-            sh.address, sh.recipient_name, sh.recipient_phone, sh.shipping_fee,
+            sh.address, sh.recipient_name, sh.recipient_phone, sh.shipping_fee, ${ghnFeeColumns},
             sh.carrier, sh.tracking_code, sh.harvest_request_id, sh.status, sh.shipped_at, sh.delivered_at,
             sh.confirmed_by, sh.confirmed_by_role_id, sh.confirmed_at,
             sh.ghn_order_code, sh.ghn_raw_status, sh.ghn_delivery_reported_at,
@@ -118,7 +126,7 @@ async function findAllForOrder(orderId, actor) {
 
   const result = await pool.query(
     `SELECT shipment_id, order_id, address, recipient_name, recipient_phone,
-            shipping_fee, carrier, tracking_code, harvest_request_id, status, shipped_at, delivered_at,
+            shipping_fee, ${ghnFeeColumns}, carrier, tracking_code, harvest_request_id, status, shipped_at, delivered_at,
             confirmed_by, confirmed_by_role_id, confirmed_at, ghn_order_code, ghn_raw_status,
             ghn_delivery_reported_at,
             jsonb_build_object('confirmed', confirmed_at IS NOT NULL, 'confirmedBy', confirmed_by,
@@ -129,7 +137,7 @@ async function findAllForOrder(orderId, actor) {
               AND ghn_order_state = 'CREATED'
               AND ghn_raw_status = 'delivered' AND ghn_delivery_reported_at IS NOT NULL
               AND EXISTS (SELECT 1 FROM harvest_requests hr JOIN harvests h USING (harvest_request_id)
-                WHERE hr.harvest_request_id = shipments.harvest_request_id AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED'),
+                WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED'),
               'reason', CASE WHEN confirmed_at IS NOT NULL THEN 'ALREADY_CONFIRMED'
                 WHEN status IN ('CANCELLED', 'RETURNED') THEN 'SHIPMENT_CLOSED'
                 WHEN ghn_order_code IS NULL OR ghn_order_state <> 'CREATED' THEN 'GHN_ORDER_UNVERIFIED'
@@ -137,7 +145,7 @@ async function findAllForOrder(orderId, actor) {
                 WHEN ghn_delivery_reported_at IS NULL THEN 'GHN_DELIVERY_UNVERIFIED'
                 ELSE 'GHN_DELIVERED' END,
               'ghnOrderCode', ghn_order_code, 'ghnDeliveryReportedAt', ghn_delivery_reported_at) AS "adminConfirmation"
-     FROM shipments
+     FROM shipments sh
      WHERE order_id = $1
      ORDER BY shipment_id DESC`,
     [orderId],
