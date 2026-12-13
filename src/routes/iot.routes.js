@@ -15,6 +15,7 @@ router.delete('/floors/:floorId', manageAutomation, auto.deleteFloor);
 router.put('/floors/:floorId', manageAutomation, auto.map);
 router.post('/floors/:floorId/trays/generate', manageAutomation, auto.generateTrays);
 router.delete('/floors/:floorId/trays', manageAutomation, auto.deleteTrays);
+router.delete('/floors/:floorId/trays/reset', manageAutomation, auto.resetTrays);
 router.put('/floors/:floorId/trays/:trayId', manageAutomation, auto.tray);
 router.get('/floors/:floorId/environment', auto.environment);
 router.get('/floors/:floorId/auto-control', auto.configuration);

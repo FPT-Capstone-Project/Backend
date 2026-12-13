@@ -221,6 +221,44 @@ router.post(
 
 /**
  * @openapi
+ * /api/cameras/{cameraId}/health:
+ *   get:
+ *     tags: [Cameras]
+ *     summary: Check whether a camera is operating
+ *     description: Requests a real snapshot from Imou. A successful response marks the camera ACTIVE; an Imou 502 response marks it OFFLINE. INACTIVE cameras are not probed.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: cameraId
+ *         required: true
+ *         schema:
+ *           type: integer
+ *       - in: query
+ *         name: channelId
+ *         schema:
+ *           type: string
+ *           default: "0"
+ *     responses:
+ *       200:
+ *         description: Camera health result
+ *       400:
+ *         description: Invalid camera ID or channel ID
+ *       404:
+ *         description: Camera not found
+ *       409:
+ *         description: Camera has no Imou device ID
+ *       503:
+ *         description: Imou integration is not configured
+ */
+router.get(
+  '/:cameraId/health',
+  ...authenticated,
+  cameraController.checkHealth,
+);
+
+/**
+ * @openapi
  * /api/cameras/{cameraId}:
  *   get:
  *     tags: [Cameras]
@@ -264,6 +302,10 @@ router.get('/:cameraId', ...adminOnly, cameraController.getById);
  *             properties:
  *               roomId:
  *                 type: integer
+ *               floorId:
+ *                 type: integer
+ *                 nullable: true
+ *                 description: Assign a floor in the selected room, or null to unassign it.
  *               cameraCode:
  *                 type: string
  *               cameraName:
@@ -280,7 +322,7 @@ router.get('/:cameraId', ...adminOnly, cameraController.getById);
  *       400:
  *         description: Invalid camera data
  *       404:
- *         description: Camera or room not found
+ *         description: Camera, room or floor not found
  *       409:
  *         description: cameraCode already exists
  */

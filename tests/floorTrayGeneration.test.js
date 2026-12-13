@@ -36,6 +36,7 @@ test('floor tray generation preserves coordinates, repeats safely and rolls back
     await db.exec("UPDATE cultivation_trays SET status='OCCUPIED' WHERE tray_id=1");
     assert.equal((await service.generateTrays(1)).trays[0].status, 'OCCUPIED');
     await assert.rejects(() => service.deleteTrays(1), { statusCode: 409 });
+    await assert.rejects(() => service.resetTrays(1), { statusCode: 409 });
     assert.equal((await repo.one('SELECT count(*)::int AS n FROM cultivation_trays')).n, 6);
     await db.exec("UPDATE cultivation_trays SET status='AVAILABLE' WHERE tray_id=1");
     await db.exec("UPDATE tray_positions SET status='MAINTENANCE' WHERE position_id=1");
@@ -54,6 +55,7 @@ test('floor tray generation preserves coordinates, repeats safely and rolls back
     await db.exec(`CREATE TABLE test_tray_reference(tray_id INT REFERENCES cultivation_trays(tray_id));
       INSERT INTO test_tray_reference VALUES(1)`);
     await assert.rejects(() => service.deleteTrays(1), { statusCode: 409 });
+    await assert.rejects(() => service.resetTrays(1), { statusCode: 409 });
     assert.equal((await repo.one('SELECT count(*)::int AS n FROM cultivation_trays')).n, 8);
     await db.exec(`DELETE FROM test_tray_reference;
       INSERT INTO cultivation_trays(room_id,tray_code) VALUES(1,'UNASSIGNED')`);
@@ -61,6 +63,14 @@ test('floor tray generation preserves coordinates, repeats safely and rolls back
     assert.equal((await repo.one('SELECT count(*)::int AS n FROM tray_positions')).n, 8);
     assert.equal((await repo.one('SELECT tray_code FROM cultivation_trays')).tray_code, 'UNASSIGNED');
     assert.equal((await service.deleteTrays(1)).deleted_count, 0);
+    assert.deepEqual(await service.resetTrays(1), {
+      floor_id: 1,
+      deleted_tray_count: 0,
+      deleted_position_count: 8,
+    });
+    assert.equal((await repo.one('SELECT count(*)::int AS n FROM tray_positions')).n, 0);
+    assert.equal((await repo.one('SELECT count(*)::int AS n FROM cultivation_trays')).n, 1);
+    assert.equal((await service.resetTrays(1)).deleted_position_count, 0);
     await db.exec('UPDATE cultivation_floors SET total_rows=32767 WHERE floor_id=1');
     await assert.rejects(() => service.generateTrays(1), { statusCode: 400 });
   } finally {
