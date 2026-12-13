@@ -131,25 +131,6 @@ function publicIssue(row) {
     knowledge_guidance: saved.guidance, knowledge_result: saved.result };
 }
 
-// The caller owns the transaction and the newly inserted or locked issue row.
-async function applyKnowledgeGuidance(client, issue) {
-  const best = await findUnambiguousMatch(issue, client);
-  const guidance = best ? {
-    knowledge_id: best.knowledge_id,
-    problem_title: best.problem_title,
-    diagnosis: best.diagnosis,
-    solution: best.solution,
-  } : null;
-  const result = await client.query(
-    `UPDATE cultivation_issues SET next_action = $2,
-       status = CASE WHEN $3 THEN 'IN_PROGRESS' ELSE status END
-     WHERE issue_id = $1 RETURNING *`,
-    [issue.issue_id, encodeIssueGuidance({ ...issue, knowledge_checked_at: new Date().toISOString(),
-      knowledge_guidance: guidance }), Boolean(guidance)],
-  );
-  return publicIssue(result.rows[0]);
-}
-
 async function findBestMatch(issue, client = pool) {
   const matches = await findMatches(issue, { limit: 1, client });
   return matches[0] || null;
@@ -303,7 +284,6 @@ module.exports = {
   deactivateById,
   publicIssue,
   encodeIssueGuidance,
-  applyKnowledgeGuidance,
   findUnambiguousMatch,
   findMatches,
   findBestMatch,

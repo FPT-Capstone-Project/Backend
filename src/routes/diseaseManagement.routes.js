@@ -11,7 +11,7 @@ const router = express.Router();
  * /api/issues:
  *   post:
  *     tags: [Disease Management]
- *     description: A unique best approved and active knowledge match stores knowledge_guidance and starts IN_PROGRESS. Other reports remain OPEN for an operator question.
+ *     description: Reports remain OPEN until the operator sends a consultation request.
  *     summary: Create a spawn- or tray-based cultivation issue
  *     security: [{ bearerAuth: [] }]
  *     requestBody:
@@ -72,7 +72,7 @@ const router = express.Router();
  *                 maxItems: 10
  *                 items: { type: string, format: binary }
  *     responses:
- *       201: { description: Issue and linked inspection created with uploaded images and the same knowledge check as POST /api/issues }
+ *       201: { description: Issue and linked inspection created with uploaded images }
  *       400: { description: Invalid payload, unsupported image, or more than 10 images }
  *       403: { description: Farm Operator or Admin role required }
  *       404: { description: QR token is invalid }
@@ -90,7 +90,7 @@ const router = express.Router();
  * /api/issues/{issueId}/check-knowledge:
  *   post:
  *     tags: [Disease Management]
- *     summary: Check a previously unchecked open issue for approved guidance
+ *     summary: Read previously saved issue guidance (legacy clients)
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: path, name: issueId, required: true, schema: { type: integer } }
@@ -223,7 +223,7 @@ const router = express.Router();
  *   patch:
  *     tags: [Disease Management]
  *     summary: Submit the expert diagnosis and solution
- *     description: An approved active knowledge-base solution is used automatically when it matches the issue. Providing a solution closes the consultation and resolves the issue immediately. solution is only required when no match exists.
+ *     description: The assigned expert confirms the diagnosis and solution after acceptance. The submitted solution is saved and resolves the issue.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: path, name: consultationId, required: true, schema: { type: integer } }
@@ -236,7 +236,7 @@ const router = express.Router();
  *             required: [diagnosis]
  *             properties:
  *               diagnosis: { type: string }
- *               solution: { type: string, description: Required only when no approved knowledge-base solution matches }
+ *               solution: { type: string, description: Required for a final response }
  *               needsMoreInfo: { type: boolean, description: Keep consultation IN_PROGRESS and notify the operator to add information }
  *     responses:
  *       200: { description: A solution closes the consultation and resolves the issue; needsMoreInfo keeps the consultation open for operator follow-up }
