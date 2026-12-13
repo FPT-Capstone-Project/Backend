@@ -1,14 +1,28 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-function loadCameraService() {
+function loadCameraService(floorRoomId = 2) {
   const dbPath = require.resolve('../src/config/db');
   const modelPath = require.resolve('../src/models/camera.model');
   const servicePath = require.resolve('../src/services/camera.service');
   const statements = [];
   const pool = {
     query: async (query, values = []) => {
-      statements.push({ query: query.trim().replace(/\s+/g, ' '), values });
+      const normalized = query.trim().replace(/\s+/g, ' ');
+      statements.push({ query: normalized, values });
+      if (normalized.includes('FROM cultivation_floors')) {
+        return { rows: [{ floor_id: 4, room_id: floorRoomId }] };
+      }
+      if (normalized.includes('FROM cameras c')) {
+        return {
+          rows: [{
+            camera_id: 5,
+            room_id: 2,
+            camera_code: 'device-123',
+            status: 'ACTIVE',
+          }],
+        };
+      }
       return { rows: [{ camera_id: 5, camera_code: 'device-123', status: 'ACTIVE' }] };
     },
   };
@@ -74,6 +88,50 @@ function loadSnapshotService() {
   };
 }
 
+function loadHealthService(camera, captureError) {
+  const modulePaths = [
+    require.resolve('../src/models/camera.model'),
+    require.resolve('../src/services/imou.service'),
+    require.resolve('../src/services/camera.service'),
+  ];
+  const originalModules = new Map(
+    modulePaths.map((modulePath) => [modulePath, require.cache[modulePath]]),
+  );
+  const calls = [];
+
+  require.cache[modulePaths[0]] = {
+    exports: {
+      findById: async () => camera,
+      updateById: async (...args) => {
+        calls.push(['updateById', ...args]);
+        return { ...camera, ...args[1] };
+      },
+    },
+  };
+  require.cache[modulePaths[1]] = {
+    exports: {
+      captureSnapshot: async (...args) => {
+        calls.push(['captureSnapshot', ...args]);
+        if (captureError) throw captureError;
+        return { url: 'https://snapshot.example/image.jpg' };
+      },
+    },
+  };
+  delete require.cache[modulePaths[2]];
+
+  return {
+    calls,
+    service: require('../src/services/camera.service'),
+    restore: () => {
+      modulePaths.forEach((modulePath) => {
+        delete require.cache[modulePath];
+        const originalModule = originalModules.get(modulePath);
+        if (originalModule) require.cache[modulePath] = originalModule;
+      });
+    },
+  };
+}
+
 test('creates cameras with Imou device ID and validates request fields', async () => {
   const { service, statements } = loadCameraService();
   await service.createCamera({
@@ -117,6 +175,89 @@ test('captures an active camera snapshot and uploads it to Cloudinary', async ()
       'https://res.cloudinary.com/test/image/upload/snapshot.jpg',
     );
     assert.equal(typeof snapshot.capturedAt, 'string');
+  } finally {
+    restore();
+  }
+});
+
+test('checks camera health and updates OFFLINE camera to ACTIVE', async () => {
+  const camera = {
+    camera_id: 5,
+    camera_code: 'device-123',
+    camera_name: 'Camera A',
+    status: 'OFFLINE',
+  };
+  const { service, calls, restore } = loadHealthService(camera);
+  try {
+    const health = await service.checkCameraHealth(5, '2');
+    assert.deepEqual(calls, [
+      ['captureSnapshot', 'device-123', '2'],
+      ['updateById', 5, { status: 'ACTIVE' }],
+    ]);
+    assert.equal(health.online, true);
+    assert.equal(health.status, 'ACTIVE');
+  } finally {
+    restore();
+  }
+});
+
+test('marks camera OFFLINE when the real Imou health probe fails', async () => {
+  const camera = {
+    camera_id: 5,
+    camera_code: 'device-123',
+    camera_name: 'Camera A',
+    status: 'ACTIVE',
+  };
+  const failure = new Error('Imou cloud rejected the request');
+  failure.statusCode = 502;
+  const { service, calls, restore } = loadHealthService(camera, failure);
+  try {
+    const health = await service.checkCameraHealth(5);
+    assert.deepEqual(calls, [
+      ['captureSnapshot', 'device-123', '0'],
+      ['updateById', 5, { status: 'OFFLINE' }],
+    ]);
+    assert.equal(health.online, false);
+    assert.equal(health.status, 'OFFLINE');
+  } finally {
+    restore();
+  }
+});
+
+test('does not probe INACTIVE cameras', async () => {
+  const camera = {
+    camera_id: 5,
+    camera_code: 'device-123',
+    camera_name: 'Camera A',
+    status: 'INACTIVE',
+  };
+  const { service, calls, restore } = loadHealthService(camera);
+  try {
+    const health = await service.checkCameraHealth(5);
+    assert.deepEqual(calls, []);
+    assert.equal(health.online, false);
+    assert.equal(health.status, 'INACTIVE');
+  } finally {
+    restore();
+  }
+});
+
+test('does not mark camera OFFLINE when Imou integration is not configured', async () => {
+  const camera = {
+    camera_id: 5,
+    camera_code: 'device-123',
+    camera_name: 'Camera A',
+    status: 'ACTIVE',
+  };
+  const failure = new Error('Imou cloud integration is not configured');
+  failure.statusCode = 503;
+  const { service, calls, restore } = loadHealthService(camera, failure);
+  try {
+    await assert.rejects(
+      () => service.checkCameraHealth(5),
+      { statusCode: 503 },
+    );
+    assert.deepEqual(calls, [['captureSnapshot', 'device-123', '0']]);
   } finally {
     restore();
   }
@@ -186,6 +327,26 @@ test('updates supported camera fields and rejects empty updates', async () => {
   assert.match(statements[0].query, /UPDATE cameras/);
   await assert.rejects(
     () => service.updateCamera('5', {}),
+    { statusCode: 400 },
+  );
+});
+
+test('assigns a floor in the camera room and allows unassigning it', async () => {
+  const { service, statements } = loadCameraService();
+  await service.updateCamera('5', { floorId: '4' });
+  await service.updateCamera('5', { floorId: null });
+
+  assert.deepEqual(statements[0].values, [4]);
+  assert.deepEqual(statements[1].values, [5]);
+  assert.deepEqual(statements[2].values, [4, 5]);
+  assert.deepEqual(statements[3].values, [null, 5]);
+  assert.match(statements[2].query, /UPDATE cameras/);
+});
+
+test('rejects assigning a floor from another room', async () => {
+  const { service } = loadCameraService(3);
+  await assert.rejects(
+    () => service.updateCamera('5', { floorId: 4 }),
     { statusCode: 400 },
   );
 });

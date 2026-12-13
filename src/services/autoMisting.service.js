@@ -330,6 +330,28 @@ function createService(repo=repository, publisher=mqtt, command=(...args)=>requi
     throw error;
    }
   },
+  async resetTrays(value) {
+   const id=positive(value);
+   try {
+    return await repo.lockFloor(id,()=>repo.transaction(async()=>{
+     const f=await repo.one('SELECT floor_id FROM cultivation_floors WHERE floor_id=$1 FOR UPDATE',[id]);
+     if(!f)throw new AppError('Cultivation floor not found',404);
+     await editable(id);
+     const trays=await repo.rows('SELECT tray_id,status FROM cultivation_trays WHERE floor_id=$1 FOR UPDATE',[id]);
+     if(trays.some(t=>t.status==='OCCUPIED'))throw new AppError('Cannot reset trays while they are occupied',409);
+     const deletedTrays=await repo.rows('DELETE FROM cultivation_trays WHERE floor_id=$1 RETURNING tray_id',[id]);
+     const deletedPositions=await repo.rows('DELETE FROM tray_positions WHERE floor_id=$1 RETURNING position_id',[id]);
+     return {
+      floor_id:id,
+      deleted_tray_count:deletedTrays.length,
+      deleted_position_count:deletedPositions.length,
+     };
+    }));
+   } catch(error) {
+    if(error.code==='23503')throw new AppError('Cannot reset trays referenced by cultivation records',409);
+    throw error;
+   }
+  },
   async assignTray(value,trayValue,body={}) {
    const id=positive(value),tray=positive(trayValue,'trayId');
    if(!body || typeof body!=='object' || Array.isArray(body) || Object.keys(body).some(k=>k!=='position_id'))throw new AppError('Chỉ hỗ trợ position_id khi gán vị trí khay',400);

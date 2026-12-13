@@ -19,6 +19,7 @@ module.exports={
  map:handler(r=>service.map(r.params.floorId,r.body)),
  generateTrays:handler(r=>service.generateTrays(r.params.floorId)),
  deleteTrays:handler(r=>service.deleteTrays(r.params.floorId)),
+ resetTrays:handler(r=>service.resetTrays(r.params.floorId)),
  tray:handler(r=>service.assignTray(r.params.floorId,r.params.trayId,r.body)),
  environment:handler(r=>service.environment(r.params.floorId)),
  configuration:handler(r=>service.configuration(r.params.floorId)),

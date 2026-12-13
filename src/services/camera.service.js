@@ -108,6 +108,12 @@ async function updateCamera(cameraId, payload = {}) {
   if (payload.roomId !== undefined || payload.room_id !== undefined) {
     data.room_id = parseId(payload.roomId ?? payload.room_id, 'roomId');
   }
+  if (payload.floorId !== undefined || payload.floor_id !== undefined) {
+    const floorValue = payload.floorId !== undefined
+      ? payload.floorId
+      : payload.floor_id;
+    data.floor_id = floorValue === null ? null : parseId(floorValue, 'floorId');
+  }
   if (payload.cameraCode !== undefined || payload.camera_code !== undefined) {
     data.camera_code = normalizeRequiredText(
       payload.cameraCode ?? payload.camera_code,
@@ -128,6 +134,21 @@ async function updateCamera(cameraId, payload = {}) {
   if (payload.status !== undefined) data.status = normalizeStatus(payload.status);
   if (Object.keys(data).length === 0) {
     throw new AppError('No valid fields provided for update', 400);
+  }
+
+  if (data.floor_id !== undefined && data.floor_id !== null) {
+    const floor = await cameraModel.findFloorById(data.floor_id);
+    if (!floor) throw new AppError('Cultivation floor not found', 404);
+
+    let roomId = data.room_id;
+    if (roomId === undefined) {
+      const camera = await cameraModel.findById(id);
+      if (!camera) throw new AppError('Camera not found', 404);
+      roomId = camera.room_id;
+    }
+    if (floor.room_id !== roomId) {
+      throw new AppError('Cultivation floor does not belong to the camera room', 400);
+    }
   }
 
   try {
@@ -231,6 +252,56 @@ async function captureSnapshot(cameraId, channelId = '0') {
   throw new AppError('Snapshot download attempts exhausted', 502);
 }
 
+async function checkCameraHealth(cameraId, channelId = '0') {
+  const id = parseId(cameraId, 'cameraId');
+  const camera = await cameraModel.findById(id);
+  if (!camera) throw new AppError('Camera not found', 404);
+
+  if (camera.status === 'INACTIVE') {
+    return {
+      cameraId: id,
+      cameraName: camera.camera_name,
+      channelId,
+      online: false,
+      status: 'INACTIVE',
+      checkedAt: new Date().toISOString(),
+      reason: 'Camera is inactive',
+    };
+  }
+  if (!camera.camera_code) {
+    throw new AppError('Camera has no Imou device ID configured', 409);
+  }
+
+  try {
+    await imouService.captureSnapshot(camera.camera_code, channelId);
+    if (camera.status !== 'ACTIVE') {
+      await cameraModel.updateById(id, { status: 'ACTIVE' });
+    }
+    return {
+      cameraId: id,
+      cameraName: camera.camera_name,
+      channelId,
+      online: true,
+      status: 'ACTIVE',
+      checkedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    if (error.statusCode === 503) throw error;
+    if (error.statusCode !== 502) throw error;
+
+    await cameraModel.updateById(id, { status: 'OFFLINE' });
+    return {
+      cameraId: id,
+      cameraName: camera.camera_name,
+      channelId,
+      online: false,
+      status: 'OFFLINE',
+      checkedAt: new Date().toISOString(),
+      reason: error.message,
+    };
+  }
+}
+
 async function getLiveStreams({ start = 1, limit = 20 } = {}) {
   const [result, cameras] = await Promise.all([
     imouService.listLiveStreams(start, limit),
@@ -285,6 +356,7 @@ module.exports = {
   getLiveStream,
   getImouPlayerToken,
   captureSnapshot,
+  checkCameraHealth,
   getLiveStreams,
   stopLiveStream,
   stopLiveSession,
