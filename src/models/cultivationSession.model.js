@@ -1,4 +1,4 @@
-const { applyKnowledgeGuidance, publicIssue } = require('./knowledgeBase.model');
+const { publicIssue } = require('./knowledgeBase.model');
 const { publishOrderUpdate } = require('../socket');
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
@@ -615,7 +615,7 @@ async function createIncidentForAdmin(sessionId, data, reportedBy) {
         data.nextAction ?? null,
       ],
     );
-    const issue = await applyKnowledgeGuidance(client, created.rows[0]);
+    const issue = created.rows[0];
     await client.query('COMMIT');
     return issue;
   } catch (error) {

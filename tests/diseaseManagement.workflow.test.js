@@ -340,19 +340,25 @@ test('WF-06 uses an approved knowledge-base solution for a similar issue', async
       description: 'A contamination patch is visible on the tray surface.',
       severity: 'HIGH',
     });
-    assert.equal(issue.status, 'IN_PROGRESS');
-    assert.equal(issue.knowledge_guidance.solution, 'Isolate the tray and improve ventilation.');
-    assert.equal(Number(issue.knowledge_guidance.knowledge_id), Number(knowledge.rows[0].knowledge_id));
-    assert.equal((await service.getIssue(user(2, 2), issue.issue_id)).latest_consultation_id, null);
-    await assert.rejects(service.createConsultation(user(2, 2), issue.issue_id, { question: 'Review?' }), { statusCode: 409 });
-    assert.equal((await db.query('SELECT count(*)::int AS n FROM notifications')).rows[0].n, 0);
-    const outcome = { actionDescription: 'Followed the guidance', resultDescription: 'Condition improved' };
-    await assert.rejects(service.finishKnowledgeTreatment(user(3, 3), issue.issue_id, outcome), { statusCode: 403 });
-    const finished = await service.finishKnowledgeTreatment(user(2, 2), issue.issue_id, outcome);
-    assert.equal(finished.status, 'RESOLVED');
-    assert.equal(finished.knowledge_result, outcome.resultDescription);
-    assert.equal(finished.action_taken, outcome.actionDescription);
-    await assert.rejects(service.finishKnowledgeTreatment(user(2, 2), issue.issue_id, outcome), { statusCode: 409 });
+    assert.equal(issue.status, 'OPEN');
+    const consultation = await service.createConsultation(user(2, 2), issue.issue_id, { question: 'Please verify.' });
+    const id = consultation.consultation_id;
+    const expert = user(4, 4);
+    const edited = { diagnosis: 'Expert diagnosis', solution: 'Expert-edited solution' };
+    assert.equal((await service.getConsultation(expert, id)).response_suggestion, undefined);
+    await assert.rejects(service.respondToConsultation(expert, id, edited), { statusCode: 409 });
+    await service.assignConsultation(expert, id);
+    assert.equal((await service.getConsultation(user(2, 2), id)).response_suggestion, undefined);
+    assert.equal((await service.getConsultation(user(6, 4), id)).response_suggestion, undefined);
+    const draft = await service.getConsultation(expert, id);
+    assert.equal(draft.solution, null);
+    assert.equal(draft.response_suggestion.solution, 'Isolate the tray and improve ventilation.');
+    await assert.rejects(service.respondToConsultation(user(6, 4), id, edited), { statusCode: 409 });
+    const sent = await service.respondToConsultation(expert, id, edited);
+    assert.equal(sent.diagnosis, edited.diagnosis);
+    assert.equal(sent.solution, edited.solution);
+    assert.equal(sent.knowledge_id, null);
+    assert.equal((await service.getConsultation(user(2, 2), id)).solution, edited.solution);
 
     const unmatchedIssue = await service.createIssue(user(2, 2), {
       sessionTrayId: 1,
@@ -366,6 +372,7 @@ test('WF-06 uses an approved knowledge-base solution for a similar issue', async
       unmatchedIssue.issue_id,
       { question: 'What should I do about the temperature?' },
     );
+    await service.assignConsultation(expert, unmatchedConsultation.consultation_id);
     await assert.rejects(
       service.respondToConsultation(user(4, 4), unmatchedConsultation.consultation_id, {
         diagnosis: 'Temperature is outside the target range.',
@@ -377,7 +384,7 @@ test('WF-06 uses an approved knowledge-base solution for a similar issue', async
   }
 });
 
-test('QR triage keeps an approved snapshot and sends ambiguous or unpublished matches to the question step', async () => {
+test('QR reports suggest only an unambiguous approved active entry to the assigned expert', async () => {
   const db = await setupDatabase();
   try {
     const service = loadService(db);
@@ -392,31 +399,16 @@ test('QR triage keeps an approved snapshot and sends ambiguous or unpublished ma
       ('QUALITY', 'Uneven growth', 'Observation B', 'Draft steps', 'PENDING_REVIEW', true),
       ('QUALITY', 'Uneven growth', 'Observation C', 'Inactive steps', 'APPROVED', false)`);
     const matched = await report();
-    assert.equal(matched.knowledge_guidance.diagnosis, 'Observation A');
+    assert.equal(matched.status, 'OPEN');
+    const id = (await service.createConsultation(operator, matched.issue_id, { question: 'Please verify.' })).consultation_id;
+    const expert = user(4, 4);
+    await service.assignConsultation(expert, id);
+    assert.deepEqual((await service.getConsultation(expert, id)).response_suggestion,
+      { diagnosis: 'Observation A', solution: 'Approved steps' });
     await db.exec("UPDATE cultivation_knowledge_base SET approval_status = 'APPROVED' WHERE solution = 'Draft steps'");
-    const saved = await service.getIssue(operator, matched.issue_id);
-    assert.equal(saved.knowledge_guidance.solution, 'Approved steps');
-    const ambiguous = await report();
-    assert.equal(ambiguous.status, 'OPEN');
-    assert.equal(ambiguous.knowledge_guidance, null);
-    assert.ok(ambiguous.knowledge_checked_at);
-    assert.equal((await db.query('SELECT count(*)::int AS n FROM expert_consultations')).rows[0].n, 0);
-    const consultation = await service.createConsultation(operator, ambiguous.issue_id, { question: 'Which case applies?' });
-    const response = await service.respondToConsultation(user(4, 4), consultation.consultation_id, {
-      diagnosis: 'Expert assessment', solution: 'Instructions chosen by the expert',
-    });
-    assert.equal(response.solution, 'Instructions chosen by the expert');
-    assert.equal(response.knowledge_id, null);
-
-    await db.exec("UPDATE cultivation_knowledge_base SET is_active = false WHERE solution <> 'Approved steps'");
-    const legacy = await report();
-    await db.query("UPDATE cultivation_issues SET status = 'OPEN', next_action = 'Original operator note' WHERE issue_id = $1", [legacy.issue_id]);
-    await assert.rejects(service.checkIssueKnowledge(user(3, 3), legacy.issue_id), { statusCode: 403 });
-    const checked = await service.checkIssueKnowledge(operator, legacy.issue_id);
-    assert.equal(checked.knowledge_guidance.solution, 'Approved steps');
-    assert.equal(checked.next_action, 'Original operator note');
-    assert.equal((await service.getIssue(operator, legacy.issue_id)).next_action, 'Original operator note');
-    assert.deepEqual((await service.checkIssueKnowledge(operator, legacy.issue_id)).knowledge_guidance, checked.knowledge_guidance);
+    assert.equal((await service.getConsultation(expert, id)).response_suggestion, null);
+    const confirmed = await service.respondToConsultation(expert, id, { diagnosis: 'Reviewed', solution: 'Manual instructions' });
+    assert.equal(confirmed.solution, 'Manual instructions');
   } finally {
     await db.close();
   }
@@ -498,10 +490,12 @@ test('Knowledge-base management supports create, update, approve, search, match 
       keywordIssue.issue_id,
       { question: 'Phôi bị mốc xanh' },
     );
+    await diseaseService.assignConsultation(user(4, 4), keywordConsultation.consultation_id);
+    const suggestion = (await diseaseService.getConsultation(user(4, 4), keywordConsultation.consultation_id)).response_suggestion;
     const keywordResponse = await diseaseService.respondToConsultation(
       user(4, 4),
       keywordConsultation.consultation_id,
-      { diagnosis: 'Có dấu hiệu mốc xanh.' },
+      { diagnosis: 'Có dấu hiệu mốc xanh.', solution: suggestion.solution },
     );
     assert.equal(keywordResponse.solution, 'Cô lập phôi và loại bỏ vật tư bị nhiễm.');
     assert.equal(Number(keywordResponse.knowledge_id), Number(vietnamese.knowledge_id));
@@ -620,6 +614,7 @@ test('WF-06 validates issue sources and enforces customer ownership through trea
     const operatorIssues = await service.listIssues(user(2, 2), { sessionId: 1 });
     assert.equal(operatorIssues.issues.find(row => row.issue_id === issue.issue_id).latest_consultation_id, consultation.consultation_id);
     assert.equal((await service.getIssue(user(2, 2), issue.issue_id)).latest_consultation_id, consultation.consultation_id);
+    await service.assignConsultation(user(6, 4), consultation.consultation_id);
     const response = await service.respondToConsultation(user(6, 4), consultation.consultation_id, {
       diagnosis: 'Likely surface contamination.',
       solution: 'Isolate the tray and improve ventilation.',
@@ -1015,6 +1010,7 @@ test('WF-06 uses only tables and statuses in the supplied database', async () =>
     await service.addConsultationMessage(user(2, 2), consultation.consultation_id, {
       message: 'Added details.',
     });
+    await service.assignConsultation(user(4, 4), consultation.consultation_id);
     await service.respondToConsultation(user(4, 4), consultation.consultation_id, {
       diagnosis: 'Possible contamination.',
       solution: 'Isolate the affected spawn.',

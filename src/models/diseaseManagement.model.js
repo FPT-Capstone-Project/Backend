@@ -1,6 +1,6 @@
 const { publishConsultationUpdate, publishCustomerConsultation } = require('../socket');
 const pool = require('../config/db');
-const { applyKnowledgeGuidance, findUnambiguousMatch, publicIssue, encodeIssueGuidance } = require('./knowledgeBase.model');
+const { findUnambiguousMatch, publicIssue, encodeIssueGuidance } = require('./knowledgeBase.model');
 const AppError = require('../utils/app-error');
 
 async function getRole(userId) {
@@ -19,25 +19,12 @@ function isExpertRole(roleName) {
     && roleName.toLowerCase().replace(/[\s_-]/g, '').includes('expert');
 }
 
-async function checkIssueKnowledge(issueId) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const { rows: [row] } = await client.query(
-      'SELECT * FROM cultivation_issues WHERE issue_id = $1 FOR UPDATE', [issueId],
-    );
-    const issue = publicIssue(row);
-    if (!issue) throw new AppError('Issue not found', 404);
-    const result = issue.status === 'OPEN' && !issue.knowledge_checked_at
-      ? await applyKnowledgeGuidance(client, issue) : issue;
-    await client.query('COMMIT');
-    return result;
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+async function getResponseSuggestion(consultation) {
+  const match = await findUnambiguousMatch({
+    title: consultation.issue_title, description: consultation.issue_description,
+    issue_type: consultation.issue_type, question: consultation.question,
+  }, pool);
+  return match ? { diagnosis: match.diagnosis, solution: match.solution } : null;
 }
 
 async function finishKnowledgeTreatment(issueId, action, result, actorId) {
@@ -171,7 +158,7 @@ async function createIssue(data, reportedBy) {
         data.severity ?? null,
       ],
     );
-    const issue = await applyKnowledgeGuidance(client, result.rows[0]);
+    const issue = result.rows[0];
     await client.query('COMMIT');
     return {
       ...issue,
@@ -269,7 +256,7 @@ async function createIssueFromQr(data, reportedBy) {
         data.severity ?? null,
       ],
     );
-    const issue = await applyKnowledgeGuidance(client, result.rows[0]);
+    const issue = result.rows[0];
     await client.query('COMMIT');
     return {
       ...issue,
@@ -659,7 +646,7 @@ async function findConsultations({ status, limit, offset } = {}) {
 
 async function findConsultation(consultationId) {
   const result = await pool.query(
-    `SELECT ec.*, ci.reported_by, ci.title AS issue_title, ci.status AS issue_status,
+    `SELECT ec.*, ci.reported_by, ci.title AS issue_title, ci.description AS issue_description, ci.issue_type, ci.status AS issue_status,
             ci.severity, COALESCE(st.session_id, ssi.session_id) AS session_id,
             o.order_id, o.user_id AS customer_id, expert.full_name AS expert_name, reporter.full_name AS reported_by_name
      FROM expert_consultations ec
@@ -745,24 +732,16 @@ async function respondToConsultation(consultationId, response, actorId) {
     );
     const consultation = result.rows[0];
     if (!consultation) throw new AppError('Consultation not found', 404);
-    const canRespond = (consultation.status === 'PENDING'
-      && consultation.expert_id === null
-      && consultation.issue_status === 'WAITING_EXPERT')
-      || (consultation.status === 'IN_PROGRESS'
-        && consultation.expert_id !== null
-        && consultation.issue_status === 'WAITING_EXPERT'
-        && Number(consultation.expert_id) === Number(actorId));
-    if (!canRespond) {
-      throw new AppError('Consultation is not open for a response', 409);
+    if (consultation.status !== 'IN_PROGRESS' || consultation.issue_status !== 'WAITING_EXPERT'
+      || Number(consultation.expert_id) !== Number(actorId)) {
+      throw new AppError('Only the assigned expert can submit a response after accepting', 409);
     }
-    let knowledgeMatch = null;
-    let solution = response.solution;
+    const solution = response.solution;
+    let knowledgeId = null;
     if (!response.needsMoreInfo) {
-      knowledgeMatch = await findUnambiguousMatch({ ...consultation, question: readConversation(consultation).question }, client);
-      solution = knowledgeMatch?.solution ?? solution;
-      if (!solution) {
-        throw new AppError('solution is required when no approved knowledge-base solution matches', 400);
-      }
+      if (!solution) throw new AppError('solution is required for a confirmed response', 400);
+      const match = await findUnambiguousMatch({ ...consultation, question: readConversation(consultation).question }, client);
+      if (match?.solution === solution) knowledgeId = match.knowledge_id;
     }
     await appendConversationMessage(client, consultation,
       [response.diagnosis, response.needsMoreInfo ? null : solution].filter(Boolean).join('\n\n'), actorId);
@@ -780,7 +759,7 @@ async function respondToConsultation(consultationId, response, actorId) {
         response.needsMoreInfo ? null : solution,
         actorId,
         nextStatus,
-        response.needsMoreInfo ? null : knowledgeMatch?.knowledge_id ?? null,
+        knowledgeId,
         !response.needsMoreInfo,
       ],
     );
@@ -1076,8 +1055,7 @@ async function closeConsultation(consultationId, expertId, data) {
       || consultation.consultation_status === 'CLOSED') {
       throw new AppError('Consultation is already closed', 409);
     }
-    if (consultation.expert_id !== null
-      && Number(consultation.expert_id) !== Number(expertId)) {
+    if (consultation.expert_id == null || Number(consultation.expert_id) !== Number(expertId)) {
       throw new AppError('Only the assigned expert can close this consultation', 403);
     }
     if (['WAITING_REVIEW', 'MONITORING'].includes(consultation.issue_status)) {
@@ -1398,7 +1376,7 @@ async function findIssueTimeline(issueId) {
 }
 
 module.exports = {
-  checkIssueKnowledge,
+  getResponseSuggestion,
   finishKnowledgeTreatment,
   getRole,
   isExpertRole,

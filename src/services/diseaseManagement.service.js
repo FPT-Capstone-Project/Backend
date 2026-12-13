@@ -250,7 +250,7 @@ async function addIssueMedia(user, issueId, file, payload = {}) {
 
 async function checkIssueKnowledge(user, issueId) {
   requireFarmOperator(await getActor(user));
-  return diseaseModel.checkIssueKnowledge(parseId(issueId, 'issueId'));
+  return getIssue(user, issueId);
 }
 
 async function finishKnowledgeTreatment(user, issueId, payload = {}) {
@@ -270,7 +270,6 @@ async function createConsultation(user, issueId, payload = {}) {
   const id = parseId(issueId, 'issueId');
   const issue = await diseaseModel.findIssue(id);
   if (!issue) throw new AppError('Issue not found', 404);
-  if (issue.status === 'OPEN' && !issue.knowledge_checked_at) await diseaseModel.checkIssueKnowledge(id);
   return diseaseModel.createConsultation(
     id,
     parseText(payload.question, 'question', { required: true }),
@@ -334,6 +333,10 @@ async function getConsultation(user, consultationId) {
     const reviews = await diseaseModel.findIssueReviews(consultation.issue_id);
     consultation.completion_review = reviews.find(review =>
       review.review_result === 'RESOLVED' && review.treatment_log_id == null);
+  }
+  if (consultation.status === 'IN_PROGRESS' && consultation.issue_status === 'WAITING_EXPERT'
+    && Number(consultation.expert_id) === actorInfo.userId && (isExpert(actorInfo) || isAdmin(actorInfo))) {
+    consultation.response_suggestion = await diseaseModel.getResponseSuggestion(consultation);
   }
   consultation.treatments = await diseaseModel.findTreatments(id);
   consultation.messages = await diseaseModel.findConsultationMessages(id);
