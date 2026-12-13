@@ -101,6 +101,55 @@ async function findMatches(issue, { limit = 10, client = pool } = {}) {
     .slice(0, limit);
 }
 
+async function findUnambiguousMatch(issue, client) {
+  const [best, next] = await findMatches(issue, { limit: 2, client });
+  return best && best.match_score !== next?.match_score ? best : null;
+}
+
+// Keep the original next action alongside the saved lookup on databases with the original schema.
+const ISSUE_GUIDANCE_PREFIX = 'MCMS_ISSUE_GUIDANCE_V1:';
+
+function encodeIssueGuidance(issue) {
+  return ISSUE_GUIDANCE_PREFIX + JSON.stringify({
+    nextAction: issue.next_action ?? null,
+    checkedAt: issue.knowledge_checked_at,
+    guidance: issue.knowledge_guidance ?? null,
+    result: issue.knowledge_result ?? null,
+  });
+}
+
+function publicIssue(row) {
+  if (!row?.next_action?.startsWith(ISSUE_GUIDANCE_PREFIX)) return row;
+  let saved;
+  try {
+    saved = JSON.parse(row.next_action.slice(ISSUE_GUIDANCE_PREFIX.length));
+  } catch {
+    return row;
+  }
+  if (!saved || typeof saved.checkedAt !== 'string' || !Object.hasOwn(saved, 'nextAction')) return row;
+  return { ...row, next_action: saved.nextAction, knowledge_checked_at: saved.checkedAt,
+    knowledge_guidance: saved.guidance, knowledge_result: saved.result };
+}
+
+// The caller owns the transaction and the newly inserted or locked issue row.
+async function applyKnowledgeGuidance(client, issue) {
+  const best = await findUnambiguousMatch(issue, client);
+  const guidance = best ? {
+    knowledge_id: best.knowledge_id,
+    problem_title: best.problem_title,
+    diagnosis: best.diagnosis,
+    solution: best.solution,
+  } : null;
+  const result = await client.query(
+    `UPDATE cultivation_issues SET next_action = $2,
+       status = CASE WHEN $3 THEN 'IN_PROGRESS' ELSE status END
+     WHERE issue_id = $1 RETURNING *`,
+    [issue.issue_id, encodeIssueGuidance({ ...issue, knowledge_checked_at: new Date().toISOString(),
+      knowledge_guidance: guidance }), Boolean(guidance)],
+  );
+  return publicIssue(result.rows[0]);
+}
+
 async function findBestMatch(issue, client = pool) {
   const matches = await findMatches(issue, { limit: 1, client });
   return matches[0] || null;
@@ -252,6 +301,10 @@ module.exports = {
   updateById,
   approveById,
   deactivateById,
+  publicIssue,
+  encodeIssueGuidance,
+  applyKnowledgeGuidance,
+  findUnambiguousMatch,
   findMatches,
   findBestMatch,
 };

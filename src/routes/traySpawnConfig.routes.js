@@ -15,9 +15,9 @@ const adminOnly = [authenticate, authorizeRoles(1)];
  *     responses:
  *       200: { description: Current tray spawn configuration }
  *       401: { description: Missing or invalid JWT token }
- *       403: { description: Admin role required }
+ *       403: { description: Admin or Customer role required }
  */
-router.get('/', ...adminOnly, controller.getCurrent);
+router.get('/', authenticate, authorizeRoles(1, 3), controller.getCurrent);
 
 /**
  * @openapi

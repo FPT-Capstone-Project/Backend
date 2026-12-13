@@ -152,6 +152,8 @@ async function setupDatabase() {
   `);
   await db.exec(require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/018_wf03_growth_condition.sql'), 'utf8'));
   await db.exec(require('node:fs').readFileSync('migrations/043_email_outbox.sql', 'utf8'));
+  await db.exec('CREATE TABLE expert_consultations (consultation_id SERIAL PRIMARY KEY)');
+  await db.exec(require('node:fs').readFileSync(require.resolve('../migrations/049_cultivation_knowledge_base.sql'), 'utf8'));
   return db;
 }
 

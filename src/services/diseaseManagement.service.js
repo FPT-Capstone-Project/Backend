@@ -248,6 +248,19 @@ async function addIssueMedia(user, issueId, file, payload = {}) {
   }
 }
 
+async function checkIssueKnowledge(user, issueId) {
+  requireFarmOperator(await getActor(user));
+  return diseaseModel.checkIssueKnowledge(parseId(issueId, 'issueId'));
+}
+
+async function finishKnowledgeTreatment(user, issueId, payload = {}) {
+  const actor = await getActor(user);
+  requireFarmOperator(actor);
+  return diseaseModel.finishKnowledgeTreatment(parseId(issueId, 'issueId'),
+    parseText(payload.actionDescription, 'actionDescription', { required: true }),
+    parseText(payload.resultDescription, 'resultDescription', { required: true }), actor.userId);
+}
+
 async function createConsultation(user, issueId, payload = {}) {
   if (typeof payload.question === 'string' && payload.question.trim().startsWith('MCMS_CHAT_V1:')) {
     throw new AppError('question uses a reserved storage prefix', 400);
@@ -257,6 +270,7 @@ async function createConsultation(user, issueId, payload = {}) {
   const id = parseId(issueId, 'issueId');
   const issue = await diseaseModel.findIssue(id);
   if (!issue) throw new AppError('Issue not found', 404);
+  if (issue.status === 'OPEN' && !issue.knowledge_checked_at) await diseaseModel.checkIssueKnowledge(id);
   return diseaseModel.createConsultation(
     id,
     parseText(payload.question, 'question', { required: true }),
@@ -512,6 +526,8 @@ async function customerIssue(user, issueId, includeTimeline = false) {
 }
 
 module.exports = {
+  checkIssueKnowledge,
+  finishKnowledgeTreatment,
   createIssue,
   createIssueFromQr,
   listIssues,

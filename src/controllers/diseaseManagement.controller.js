@@ -156,6 +156,12 @@ async function customerIssueTimeline(req, res) {
 }
 
 module.exports = {
+  async checkIssueKnowledge(req, res) {
+    res.json({ data: await diseaseService.checkIssueKnowledge(req.user, req.params.issueId) });
+  },
+  async finishKnowledgeTreatment(req, res) {
+    res.json({ data: await diseaseService.finishKnowledgeTreatment(req.user, req.params.issueId, req.body) });
+  },
   createIssue,
   createIssueFromQr,
   listIssues,
