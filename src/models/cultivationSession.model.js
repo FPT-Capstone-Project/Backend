@@ -1,3 +1,4 @@
+const { applyKnowledgeGuidance, publicIssue } = require('./knowledgeBase.model');
 const { publishOrderUpdate } = require('../socket');
 const pool = require('../config/db');
 const AppError = require('../utils/app-error');
@@ -614,8 +615,9 @@ async function createIncidentForAdmin(sessionId, data, reportedBy) {
         data.nextAction ?? null,
       ],
     );
+    const issue = await applyKnowledgeGuidance(client, created.rows[0]);
     await client.query('COMMIT');
-    return created.rows[0];
+    return issue;
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -634,7 +636,7 @@ async function findIncidentsForAdmin(sessionId) {
      ORDER BY ci.reported_at DESC, ci.issue_id DESC`,
     [sessionId],
   );
-  return result.rows;
+  return result.rows.map(publicIssue);
 }
 
 async function findInspectionForImage(inspectionId) {

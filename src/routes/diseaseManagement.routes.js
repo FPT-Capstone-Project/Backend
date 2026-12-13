@@ -11,6 +11,7 @@ const router = express.Router();
  * /api/issues:
  *   post:
  *     tags: [Disease Management]
+ *     description: A unique best approved and active knowledge match stores knowledge_guidance and starts IN_PROGRESS. Other reports remain OPEN for an operator question.
  *     summary: Create a spawn- or tray-based cultivation issue
  *     security: [{ bearerAuth: [] }]
  *     requestBody:
@@ -71,7 +72,7 @@ const router = express.Router();
  *                 maxItems: 10
  *                 items: { type: string, format: binary }
  *     responses:
- *       201: { description: Issue and linked cultivation inspection created with uploaded images }
+ *       201: { description: Issue and linked inspection created with uploaded images and the same knowledge check as POST /api/issues }
  *       400: { description: Invalid payload, unsupported image, or more than 10 images }
  *       403: { description: Farm Operator or Admin role required }
  *       404: { description: QR token is invalid }
@@ -86,6 +87,39 @@ const router = express.Router();
  *     responses:
  *       200: { description: Issue details }
  *       404: { description: Issue not found }
+ * /api/issues/{issueId}/check-knowledge:
+ *   post:
+ *     tags: [Disease Management]
+ *     summary: Check a previously unchecked open issue for approved guidance
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: issueId, required: true, schema: { type: integer } }
+ *     responses:
+ *       200: { description: Issue with its saved knowledge check }
+ *       403: { description: Farm Operator or Admin role required }
+ *       404: { description: Issue not found }
+ * /api/issues/{issueId}/knowledge-treatment:
+ *   post:
+ *     tags: [Disease Management]
+ *     summary: Record the action and outcome and resolve a knowledge-guided issue
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: issueId, required: true, schema: { type: integer } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [actionDescription, resultDescription]
+ *             properties:
+ *               actionDescription: { type: string, maxLength: 5000 }
+ *               resultDescription: { type: string, maxLength: 5000 }
+ *     responses:
+ *       200: { description: Resolved issue with saved treatment outcome }
+ *       400: { description: Invalid treatment outcome }
+ *       403: { description: Farm Operator or Admin role required }
+ *       409: { description: Issue is not awaiting knowledge-guided treatment }
  * /api/issues/{issueId}/resolve:
  *   patch:
  *     tags: [Disease Management]
@@ -370,6 +404,8 @@ router.post('/issues', authenticate, controller.createIssue);
 router.post('/issues/qr', authenticate, mediaUpload.array('images', 10), controller.createIssueFromQr);
 router.get('/issues', authenticate, controller.listIssues);
 router.get('/issues/:issueId', authenticate, controller.getIssue);
+router.post('/issues/:issueId/check-knowledge', authenticate, controller.checkIssueKnowledge);
+router.post('/issues/:issueId/knowledge-treatment', authenticate, controller.finishKnowledgeTreatment);
 router.patch('/issues/:issueId/resolve', authenticate, controller.resolveIssue);
 router.post('/issues/:issueId/media', authenticate, mediaUpload.single('file'), controller.addIssueMedia);
 router.post('/issues/:issueId/consultations', authenticate, controller.createConsultation);

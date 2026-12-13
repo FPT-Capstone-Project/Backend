@@ -1,5 +1,6 @@
 const { publishConsultationUpdate, publishCustomerConsultation } = require('../socket');
 const pool = require('../config/db');
+const { applyKnowledgeGuidance, findUnambiguousMatch, publicIssue, encodeIssueGuidance } = require('./knowledgeBase.model');
 const AppError = require('../utils/app-error');
 
 async function getRole(userId) {
@@ -16,6 +17,43 @@ async function getRole(userId) {
 function isExpertRole(roleName) {
   return typeof roleName === 'string'
     && roleName.toLowerCase().replace(/[\s_-]/g, '').includes('expert');
+}
+
+async function checkIssueKnowledge(issueId) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [row] } = await client.query(
+      'SELECT * FROM cultivation_issues WHERE issue_id = $1 FOR UPDATE', [issueId],
+    );
+    const issue = publicIssue(row);
+    if (!issue) throw new AppError('Issue not found', 404);
+    const result = issue.status === 'OPEN' && !issue.knowledge_checked_at
+      ? await applyKnowledgeGuidance(client, issue) : issue;
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function finishKnowledgeTreatment(issueId, action, result, actorId) {
+  const { rows: [row] } = await pool.query('SELECT * FROM cultivation_issues WHERE issue_id = $1', [issueId]);
+  const issue = publicIssue(row);
+  if (!issue?.knowledge_guidance || issue.status !== 'IN_PROGRESS') {
+    throw new AppError('Issue is not awaiting a knowledge-based treatment result', 409);
+  }
+  const updated = await pool.query(
+    `UPDATE cultivation_issues SET action_taken = $2, next_action = $3,
+       resolved_by = $4, resolved_at = now(), status = 'RESOLVED'
+     WHERE issue_id = $1 AND next_action IS NOT DISTINCT FROM $5 AND status = 'IN_PROGRESS'
+     RETURNING *`, [issueId, action, encodeIssueGuidance({ ...issue, knowledge_result: result }), actorId, row.next_action],
+  );
+  if (!updated.rows.length) throw new AppError('Issue changed before the result could be recorded', 409);
+  return publicIssue(updated.rows[0]);
 }
 
 async function createIssue(data, reportedBy) {
@@ -133,9 +171,10 @@ async function createIssue(data, reportedBy) {
         data.severity ?? null,
       ],
     );
+    const issue = await applyKnowledgeGuidance(client, result.rows[0]);
     await client.query('COMMIT');
     return {
-      ...result.rows[0],
+      ...issue,
       session_id: context.session_id,
       mushroom_name: context.mushroom_name,
       reported_stage: context.reported_stage,
@@ -230,9 +269,10 @@ async function createIssueFromQr(data, reportedBy) {
         data.severity ?? null,
       ],
     );
+    const issue = await applyKnowledgeGuidance(client, result.rows[0]);
     await client.query('COMMIT');
     return {
-      ...result.rows[0],
+      ...issue,
       session_id: context.session_id,
       tray_id: tray.tray_id,
       tray_code: tray.tray_code,
@@ -294,7 +334,7 @@ async function findIssues({ status, severity, sessionId, limit, offset } = {}) {
      LIMIT $${pageValues.length - 1} OFFSET $${pageValues.length}`,
     pageValues,
   );
-  return { issues: result.rows, total: Number(count.rows[0]?.total || 0) };
+  return { issues: result.rows.map(publicIssue), total: Number(count.rows[0]?.total || 0) };
 }
 
 async function findIssue(issueId) {
@@ -341,7 +381,7 @@ async function findIssue(issueId) {
      WHERE ci.issue_id = $1`,
     [issueId],
   );
-  return result.rows[0] || null;
+  return publicIssue(result.rows[0]) || null;
 }
 
 async function findIssueMedia(issueId) {
@@ -689,103 +729,6 @@ async function assignConsultation(consultationId, expertId) {
   }
 }
 
-function normalizeKnowledgeText(value) {
-  return String(value || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
-
-function knowledgeTextTokens(value) {
-  return new Set(normalizeKnowledgeText(value).split(' ').filter(Boolean));
-}
-
-function knowledgeTextSimilarity(left, right) {
-  const normalizedLeft = normalizeKnowledgeText(left);
-  const normalizedRight = normalizeKnowledgeText(right);
-  if (!normalizedLeft || !normalizedRight) return 0;
-  if (normalizedLeft === normalizedRight) return 1;
-  if (normalizedLeft.includes(normalizedRight) || normalizedRight.includes(normalizedLeft)) return 0.85;
-
-  const leftTokens = knowledgeTextTokens(normalizedLeft);
-  const rightTokens = knowledgeTextTokens(normalizedRight);
-  const intersection = [...leftTokens].filter((token) => rightTokens.has(token)).length;
-  const union = new Set([...leftTokens, ...rightTokens]).size;
-  return union ? intersection / union : 0;
-}
-
-function knowledgeKeywordSimilarity(issueText, keywords) {
-  const issueTokens = knowledgeTextTokens(issueText);
-  const keywordTokens = new Set(
-    (Array.isArray(keywords) ? keywords : [])
-      .flatMap((keyword) => [...knowledgeTextTokens(keyword)]),
-  );
-  if (!issueTokens.size || !keywordTokens.size) return 0;
-  return [...issueTokens].filter((token) => keywordTokens.has(token)).length / keywordTokens.size;
-}
-
-function knowledgeHasKeywordMatch(issueText, keywords) {
-  const normalizedIssueText = normalizeKnowledgeText(issueText);
-  if (!normalizedIssueText) return false;
-  return (Array.isArray(keywords) ? keywords : []).some((keyword) => {
-    const normalizedKeyword = normalizeKnowledgeText(keyword);
-    return normalizedKeyword !== '' && normalizedIssueText.includes(normalizedKeyword);
-  });
-}
-
-function knowledgeMatchScore(issue, knowledge) {
-  const problemText = [
-    issue.title,
-    issue.description,
-    readConversation(issue).question,
-  ].filter(Boolean).join(' ');
-  const issueText = [
-    issue.issue_type,
-    issue.title,
-    issue.description,
-    readConversation(issue).question,
-  ].filter(Boolean).join(' ');
-  const knowledgeText = [
-    knowledge.issue_type,
-    knowledge.problem_title,
-    knowledge.problem_description,
-    ...(knowledge.keywords || []),
-  ].filter(Boolean).join(' ');
-  const issueTypeSimilarity = knowledgeTextSimilarity(issue.issue_type, knowledge.issue_type);
-  const titleSimilarity = knowledgeTextSimilarity(issue.title, knowledge.problem_title);
-  const descriptionSimilarity = knowledgeTextSimilarity(issue.description, knowledge.problem_description);
-  const combinedSimilarity = knowledgeTextSimilarity(issueText, knowledgeText);
-  const keywordSimilarity = knowledgeKeywordSimilarity(issueText, knowledge.keywords);
-
-  const score = (
-    issueTypeSimilarity * 0.25
-    + titleSimilarity * 0.35
-    + descriptionSimilarity * 0.20
-    + combinedSimilarity * 0.10
-    + keywordSimilarity * 0.10
-  );
-  const exactTitleMatch = normalizeKnowledgeText(issue.title) === normalizeKnowledgeText(knowledge.problem_title)
-    && normalizeKnowledgeText(issue.title) !== '';
-  const exactKeywordMatch = knowledgeHasKeywordMatch(problemText, knowledge.keywords);
-  return exactTitleMatch || exactKeywordMatch ? Math.max(score, 0.45) : score;
-}
-
-async function findKnowledgeSolution(client, issue) {
-  const result = await client.query(
-    `SELECT knowledge_id, issue_type, problem_title, problem_description,
-            keywords, solution
-     FROM cultivation_knowledge_base
-     WHERE approval_status = 'APPROVED' AND is_active = TRUE`,
-  );
-  const matches = result.rows
-    .map((knowledge) => ({ knowledge, score: knowledgeMatchScore(issue, knowledge) }))
-    .filter(({ score }) => score >= 0.45)
-    .sort((left, right) => right.score - left.score);
-  return matches[0] || null;
-}
-
 async function respondToConsultation(consultationId, response, actorId) {
   const client = await pool.connect();
   try {
@@ -815,8 +758,8 @@ async function respondToConsultation(consultationId, response, actorId) {
     let knowledgeMatch = null;
     let solution = response.solution;
     if (!response.needsMoreInfo) {
-      knowledgeMatch = await findKnowledgeSolution(client, consultation);
-      solution = knowledgeMatch?.knowledge.solution ?? solution;
+      knowledgeMatch = await findUnambiguousMatch({ ...consultation, question: readConversation(consultation).question }, client);
+      solution = knowledgeMatch?.solution ?? solution;
       if (!solution) {
         throw new AppError('solution is required when no approved knowledge-base solution matches', 400);
       }
@@ -837,7 +780,7 @@ async function respondToConsultation(consultationId, response, actorId) {
         response.needsMoreInfo ? null : solution,
         actorId,
         nextStatus,
-        response.needsMoreInfo ? null : knowledgeMatch?.knowledge.knowledge_id ?? null,
+        response.needsMoreInfo ? null : knowledgeMatch?.knowledge_id ?? null,
         !response.needsMoreInfo,
       ],
     );
@@ -1301,7 +1244,7 @@ async function resolveIssue(issueId, reviewerId, comment) {
     await client.query('COMMIT');
     publishConsultationUpdate(consultationId, 'RESOLVED');
     return {
-      ...updatedIssue.rows[0],
+      ...publicIssue(updatedIssue.rows[0]),
       consultation_status: 'CLOSED',
       closed_at: closedConsultation.rows[0].closed_at,
       completion_review: completionReview.rows[0],
@@ -1405,7 +1348,7 @@ async function findCustomerIssues(sessionId, userId) {
      ORDER BY ci.reported_at DESC, ci.issue_id DESC`,
     [sessionId, userId],
   );
-  return result.rows;
+  return result.rows.map(publicIssue);
 }
 
 async function customerOwnsSession(sessionId, userId) {
@@ -1455,6 +1398,8 @@ async function findIssueTimeline(issueId) {
 }
 
 module.exports = {
+  checkIssueKnowledge,
+  finishKnowledgeTreatment,
   getRole,
   isExpertRole,
   createIssue,
