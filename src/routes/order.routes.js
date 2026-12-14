@@ -107,6 +107,32 @@ router.get('/admin', adminOrFarmOperator, orderController.adminList);
 
 /**
  * @openapi
+ * /api/orders/cultivation/availability:
+ *   get:
+ *     tags: [Orders]
+ *     summary: Get the currently available cultivation tray quantity
+ *     description: Uses the same active floor, position, tray, and unexpired reservation rules as cultivation order creation. Capacity is per floor and is not combined across floors.
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Current maximum tray quantity available for a new rental
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 data:
+ *                   type: object
+ *                   properties:
+ *                     available_tray_quantity: { type: integer, minimum: 0 }
+ *       401:
+ *         description: Missing or invalid JWT token
+ */
+router.get('/cultivation/availability', authenticate, orderController.cultivationAvailability);
+
+/**
+ * @openapi
  * /api/orders/{orderId}/cancel:
  *   patch:
  *     tags: [Orders]

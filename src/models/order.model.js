@@ -3,6 +3,7 @@ const pool = require('../config/db');
 const AppError = require('../utils/app-error');
 const {
   assertCultivationCapacity,
+  getAvailableCultivationTrayQuantity: getAvailableCultivationTrayQuantityFromDb,
   renewReservation,
   requiredSpawnForTrays,
   toHoldMinutes,
@@ -287,10 +288,15 @@ async function createCultivationOrder({
   }
 }
 
+async function getAvailableCultivationTrayQuantity() {
+  return getAvailableCultivationTrayQuantityFromDb(pool);
+}
+
 module.exports = {
   findAllForAdmin,
   findAllByUserId,
   findByIdForUser,
   cancelOrderForUser,
   createCultivationOrder,
+  getAvailableCultivationTrayQuantity,
 };

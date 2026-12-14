@@ -35,6 +35,10 @@ async function createCultivationOrder(userId, payload = {}) {
   });
 }
 
+async function getAvailableCultivationTrayQuantity() {
+  return orderModel.getAvailableCultivationTrayQuantity();
+}
+
 async function getCustomerOrders(userId) {
   const customerId = parseId(userId, 'userId');
   return orderModel.findAllByUserId(customerId);
@@ -72,6 +76,7 @@ async function cancelCustomerOrder(userId, orderId) {
 
 module.exports = {
   getAllForAdmin,
+  getAvailableCultivationTrayQuantity,
   createCultivationOrder,
   getCustomerOrders,
   getCustomerOrderDetails,
