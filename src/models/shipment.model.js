@@ -3,6 +3,13 @@ const AppError = require('../utils/app-error');
 const { isDeepStrictEqual } = require('node:util');
 const { addressFields, resolveFarmPickup } = require('../services/deliveryAddress.service');
 
+const manualTrackingStatuses = ['PICKED_UP', 'DELIVERING', 'DELIVERED'];
+const manualTrackingLabels = {
+  PICKED_UP: 'Đã bàn giao cho đơn vị vận chuyển',
+  DELIVERING: 'Đơn hàng đang được giao',
+  DELIVERED: 'Đơn hàng đã được xác nhận giao thành công',
+};
+
 const resetQuote = `revision = revision + 1, estimated_shipping_fee = NULL, fee_quoted_at = NULL,
   shipping_fee_confirmed_at = NULL, approved_at = NULL, approved_by = NULL, approval_revision = NULL,
   approval_status = CASE WHEN shipping_fee_payment_status IS NOT NULL THEN 'PENDING' END,
@@ -114,21 +121,10 @@ async function findAllForAdmin() {
   return { shipments: result.rows, total: result.rows.length };
 }
 
-async function findAllForOrder(orderId, actor) {
-  const orderResult = await pool.query(
-    'SELECT order_id, user_id FROM orders WHERE order_id = $1',
-    [orderId],
-  );
-  const order = orderResult.rows[0];
-  if (!order || (Number(actor.role_id) === 3 && Number(order.user_id) !== Number(actor.user_id))) {
-    throw new AppError('Order not found', 404);
-  }
-
-  const result = await pool.query(
-    `SELECT shipment_id, order_id, address, recipient_name, recipient_phone,
+const orderShipmentColumns = `shipment_id, order_id, address, recipient_name, recipient_phone,
             shipping_fee, ${ghnFeeColumns}, carrier, tracking_code, harvest_request_id, status, shipped_at, delivered_at,
-            confirmed_by, confirmed_by_role_id, confirmed_at, ghn_order_code, ghn_raw_status,
-            ghn_delivery_reported_at,
+            confirmed_by, confirmed_by_role_id, confirmed_at, ghn_order_code, ghn_order_state, ghn_raw_status,
+            ghn_status_at, ghn_delivery_reported_at,
             jsonb_build_object('confirmed', confirmed_at IS NOT NULL, 'confirmedBy', confirmed_by,
               'confirmedAt', confirmed_at, 'confirmationSource', CASE confirmed_by_role_id
                 WHEN 1 THEN 'ADMIN_OVERRIDE' WHEN 2 THEN 'FARM_OPERATOR' WHEN 3 THEN 'CUSTOMER' END) AS "receiptConfirmation",
@@ -144,13 +140,75 @@ async function findAllForOrder(orderId, actor) {
                 WHEN ghn_raw_status <> 'delivered' OR ghn_raw_status IS NULL THEN 'GHN_NOT_DELIVERED'
                 WHEN ghn_delivery_reported_at IS NULL THEN 'GHN_DELIVERY_UNVERIFIED'
                 ELSE 'GHN_DELIVERED' END,
-              'ghnOrderCode', ghn_order_code, 'ghnDeliveryReportedAt', ghn_delivery_reported_at) AS "adminConfirmation"
+              'ghnOrderCode', ghn_order_code, 'ghnDeliveryReportedAt', ghn_delivery_reported_at) AS "adminConfirmation"`;
+
+function addTrackingDetails(shipment) {
+  const { events, status, ghn_order_code, ghn_status_at, ghn_delivery_reported_at } = shipment;
+  const latestManual = events.reduce((latest, event) => {
+    if (event.eventType !== 'MANUAL_STATUS_UPDATE') return latest;
+    return !latest || BigInt(event.eventId) > BigInt(latest.eventId) ? event : latest;
+  }, null);
+  const manualTracking = latestManual && {
+    status: latestManual.newStatus, updatedAt: latestManual.occurredAt, eventId: latestManual.eventId,
+    actorUserId: latestManual.actorUserId, actorRoleId: latestManual.actorRoleId, reason: latestManual.reason,
+  };
+  const closed = ['CANCELLED', 'RETURNED', 'DELIVERED'].includes(status);
+  const carrierTime = ghn_order_code ? ghn_status_at : null;
+  const deliveryTime = ghn_order_code ? ghn_delivery_reported_at : null;
+  const shipmentTracking = closed
+    ? { status, source: 'SHIPMENT', updatedAt: shipment.confirmed_at ?? carrierTime }
+    : { status: deliveryTime ? 'DELIVERED' : { SHIPPED: 'PICKED_UP', IN_TRANSIT: 'DELIVERING' }[status] ?? status,
+      source: carrierTime ? 'GHN' : 'SHIPMENT', updatedAt: deliveryTime ?? carrierTime ?? shipment.shipped_at };
+  const manualIsLatest = manualTracking && (!carrierTime || Date.parse(manualTracking.updatedAt) >= Date.parse(carrierTime));
+  const latestUpdate = manualIsLatest
+    ? { source: 'MANUAL', updatedAt: manualTracking.updatedAt }
+    : carrierTime && { source: 'GHN', updatedAt: carrierTime };
+  const manualStep = manualTrackingStatuses.indexOf(manualTracking?.status);
+  const reportedStep = manualTrackingStatuses.indexOf(shipmentTracking.status);
+  const tracking = !closed && manualTracking && (manualStep > reportedStep || (manualStep === reportedStep && manualIsLatest))
+    ? { status: manualTracking.status, source: 'MANUAL', updatedAt: manualTracking.updatedAt }
+    : shipmentTracking;
+  return { ...shipment, manualTracking, tracking: { ...tracking, latestUpdate } };
+}
+
+async function findAllForOrder(orderId, actor) {
+  const orderResult = await pool.query(
+    'SELECT order_id, user_id FROM orders WHERE order_id = $1',
+    [orderId],
+  );
+  const order = orderResult.rows[0];
+  const isCustomer = Number(actor.role_id) === 3;
+  if (!order || (isCustomer && Number(order.user_id) !== Number(actor.user_id))) {
+    throw new AppError('Order not found', 404);
+  }
+
+  const result = await pool.query(
+    `SELECT ${orderShipmentColumns}, COALESCE((
+       SELECT jsonb_agg(jsonb_build_object(
+         'eventId', e.event_id::text, 'eventType', e.event_type,
+         'previousStatus', e.payload->>'previous_status', 'newStatus', e.payload->>'new_status',
+         'ghnRawStatus', e.ghn_raw_status, 'occurredAt', COALESCE(e.occurred_at, e.received_at),
+         'receivedAt', e.received_at, 'source', CASE
+           WHEN left(e.event_type, 12) = 'GHN_WEBHOOK_' THEN 'WEBHOOK'
+           WHEN e.event_type = 'GHN_ORDER_INFO_SYNC' THEN 'ORDER_INFO'
+           WHEN e.event_type = 'MANUAL_STATUS_UPDATE' THEN 'MANUAL'
+           WHEN e.event_type IN ('FARM_APPROVED', 'FARM_REJECTED') THEN 'FARM_OPERATOR'
+           WHEN e.payload->>'source' IN ('WEBHOOK', 'ORDER_INFO', 'CREATE_RESPONSE',
+             'ADMIN_OVERRIDE', 'FARM_OPERATOR', 'CUSTOMER') THEN e.payload->>'source' END,
+         'actorUserId', CASE WHEN NOT $2::boolean THEN e.actor_user_id END,
+         'outcome', e.payload->>'outcome'
+       ) || CASE WHEN e.event_type = 'MANUAL_STATUS_UPDATE' THEN jsonb_build_object(
+         'reason', CASE WHEN NOT $2::boolean THEN e.payload->>'reason' END,
+         'actorRoleId', CASE WHEN NOT $2::boolean THEN e.payload->'actor_role_id' END
+       ) ELSE '{}'::jsonb END ORDER BY COALESCE(e.occurred_at, e.received_at), e.event_id)
+       FROM shipment_events e WHERE e.shipment_id = sh.shipment_id
+     ), '[]'::jsonb) AS events
      FROM shipments sh
      WHERE order_id = $1
      ORDER BY shipment_id DESC`,
-    [orderId],
+    [orderId, isCustomer],
   );
-  return { orderId, shipments: result.rows, total: result.rows.length };
+  return { orderId, shipments: result.rows.map(addTrackingDetails), total: result.rows.length };
 }
 
 function validateHarvestRecipient(request) {
@@ -285,7 +343,7 @@ async function setStatus(
   return shipment;
 }
 
-async function notifyShipmentStatus(client, shipment, actor) {
+async function notifyShipmentStatus(client, shipment, actor, label) {
   const labels = {
     PENDING: 'Chờ giao hàng',
     SHIPPED: 'Đã bàn giao cho đơn vị vận chuyển',
@@ -305,10 +363,52 @@ async function notifyShipmentStatus(client, shipment, actor) {
      WHERE o.order_id = $1::integer`,
     [
       shipment.order_id,
-      `Đơn hàng #${shipment.order_id}: ${labels[shipment.status]}.`,
+      `Đơn hàng #${shipment.order_id}: ${label ?? labels[shipment.status]}.`,
       actor?.user_id || null,
     ],
   );
+}
+
+function updateManualStatus(shipmentId, status, reason, actor) {
+  return withGhnTransaction(async (client) => {
+    const { rows: [shipment] } = await client.query(
+      `SELECT shipment_id, order_id, status, revision, confirmed_at, ghn_order_state
+       FROM shipments WHERE shipment_id = $1 FOR UPDATE`, [shipmentId],
+    );
+    if (!shipment) throw new AppError('Shipment not found', 404);
+    if (['CANCELLED', 'RETURNED'].includes(shipment.status) || shipment.ghn_order_state === 'CANCELLED') {
+      throw new AppError('Shipment is already closed', 409);
+    }
+
+    const trackingColumns = `event_id::text AS "eventId", actor_user_id AS "actorUserId",
+      occurred_at AS "updatedAt", payload->>'new_status' AS status, payload->>'reason' AS reason,
+      payload->'actor_role_id' AS "actorRoleId"`;
+    const { rows: [last] } = await client.query(
+      `SELECT ${trackingColumns} FROM shipment_events
+       WHERE shipment_id = $1 AND event_type = 'MANUAL_STATUS_UPDATE'
+       ORDER BY event_id DESC LIMIT 1`, [shipmentId],
+    );
+    if (last?.status === status) return { shipmentId, changed: false, manualTracking: last };
+    if (shipment.confirmed_at || shipment.status === 'DELIVERED') throw new AppError('Shipment is already closed', 409);
+    const previousStep = manualTrackingStatuses.indexOf(last?.status);
+    if (manualTrackingStatuses[previousStep + 1] !== status) {
+      throw new AppError('Invalid manual shipment status transition', 409, 'MANUAL_STATUS_TRANSITION');
+    }
+
+    const { rows: [manualTracking] } = await client.query(
+      `INSERT INTO shipment_events (shipment_id, revision, actor_user_id, event_type, event_key,
+         occurred_at, received_at, processed_at, payload)
+       VALUES ($1, $2, $3, 'MANUAL_STATUS_UPDATE', $4,
+         statement_timestamp(), statement_timestamp(), statement_timestamp(), $5::jsonb)
+       RETURNING ${trackingColumns}`,
+      [shipmentId, shipment.revision, actor.user_id, `shipment:manual-status:${shipmentId}:${status}`, {
+        source: 'MANUAL', previous_status: last?.status ?? null, new_status: status, reason,
+        actor_role_id: Number(actor.role_id), outcome: 'applied',
+      }],
+    );
+    await notifyShipmentStatus(client, shipment, actor, manualTrackingLabels[status]);
+    return { shipmentId, changed: true, manualTracking };
+  });
 }
 
 async function updateStatus(shipmentId, status, actor) {
@@ -404,7 +504,7 @@ async function confirmReceived(shipmentId, actor, deliveryVerified, verification
         `SELECT 1 FROM shipment_events e JOIN shipments sh USING (shipment_id)
          WHERE sh.shipment_id = $1 AND e.ghn_order_code = sh.ghn_order_code
            AND e.occurred_at = sh.ghn_delivery_reported_at
-           AND e.event_type IN ('GHN_WEBHOOK_CREATE', 'GHN_WEBHOOK_SWITCH_STATUS', 'GHN_ORDER_LINKED')
+           AND e.event_type IN ('GHN_WEBHOOK_CREATE', 'GHN_WEBHOOK_SWITCH_STATUS', 'GHN_ORDER_LINKED', 'GHN_ORDER_INFO_SYNC')
            AND e.ghn_raw_status = 'delivered' AND e.payload->>'outcome' = 'applied'`,
         [shipmentId],
       );
@@ -423,6 +523,7 @@ async function confirmReceived(shipmentId, actor, deliveryVerified, verification
       [shipmentId, shipment.revision ?? 1, actor.user_id, 'receipt-confirmed:' + shipmentId,
         shipment.ghn_order_code ?? null, shipment.ghn_raw_status ?? null,
         { source: roleId === 1 ? 'ADMIN_OVERRIDE' : roleId === 2 ? 'FARM_OPERATOR' : 'CUSTOMER',
+          previous_status: shipment.status, new_status: 'DELIVERED', outcome: 'applied',
           verification_note: roleId === 1 ? verificationNote.trim() : null }],
     );
     const result = await setStatus(client, shipmentId, 'DELIVERED', actor);
@@ -592,6 +693,81 @@ async function applyGhnStatus(client, shipment, event, update) {
   if (updated.status !== shipment.status) await notifyShipmentStatus(client, updated);
 }
 
+function isStaleGhnStatus(shipment, event) {
+  const statusEvent = shipment.shipping_details?.ghn_webhook_status;
+  // PostgreSQL rounds to microseconds. Keep the original precision for status ordering per order.
+  return statusEvent
+    ? statusEvent.order_code === event.orderCode && statusEvent.occurred_at >= event.occurredAt
+    : shipment.stale_status;
+}
+
+async function getGhnSyncLink(id) {
+  const { rows: [shipment] } = await pool.query(
+    `SELECT revision, ghn_order_code, ghn_create_reference, ghn_order_state,
+            shipping_details #>> '{ghn_create,scope}' AS scope
+     FROM shipments WHERE shipment_id = $1`, [id],
+  );
+  if (!shipment) throw new AppError('Shipment not found', 404);
+  if (!shipment.ghn_order_code && !shipment.ghn_order_state) {
+    throw new AppError('Shipment is not linked to GHN', 409, 'GHN_NOT_LINKED');
+  }
+  if (!shipment.ghn_order_code) throw new AppError('Shipment has no GHN order code', 409, 'GHN_ORDER_CODE_REQUIRED');
+  if (!shipment.ghn_create_reference || !['CREATED', 'CANCELLING', 'CANCEL_UNKNOWN', 'CANCELLED'].includes(shipment.ghn_order_state)) {
+    throw new AppError('Shipment is not linked to GHN', 409, 'GHN_NOT_LINKED');
+  }
+  return shipment;
+}
+
+function applyGhnOrderInfo(id, link, event, actor, assessStatus) {
+  return withGhnTransaction(async (client) => {
+    const { rows: [shipment] } = await client.query(
+      `SELECT *, ghn_status_at >= $2::timestamptz AS stale_status
+       FROM shipments WHERE shipment_id = $1 FOR UPDATE`, [id, event.occurredAt],
+    );
+    if (!shipment) throw new AppError('Shipment not found', 404);
+    if (shipment.revision !== link.revision || shipment.ghn_order_code !== event.orderCode
+      || shipment.ghn_create_reference !== link.ghn_create_reference
+      || (shipment.shipping_details?.ghn_create?.scope ?? null) !== link.scope) {
+      throw new AppError('Shipment changed during GHN synchronization', 409, 'GHN_LINK_CONFLICT');
+    }
+
+    let outcome = 'applied';
+    let update;
+    if (['DELIVERED', 'CANCELLED', 'RETURNED'].includes(shipment.status) || shipment.ghn_order_state === 'CANCELLED') {
+      outcome = 'closed_shipment';
+    } else if (isStaleGhnStatus(shipment, event)) {
+      outcome = 'stale';
+    } else {
+      update = await assessStatus(shipment, event);
+      outcome = update.outcome || outcome;
+    }
+
+    const key = ['ghn:sync', id, shipment.revision, event.orderCode, event.occurredAt, event.status].join(':');
+    const audit = await client.query(
+      `INSERT INTO shipment_events (shipment_id, revision, actor_user_id, event_type, event_key,
+         ghn_order_code, ghn_raw_status, occurred_at, processed_at, payload)
+       VALUES ($1, $2, $3, 'GHN_ORDER_INFO_SYNC', $4, $5, $6, $7, CURRENT_TIMESTAMP, $8::jsonb)
+       ON CONFLICT (event_key) DO NOTHING RETURNING event_id, received_at`,
+      [id, shipment.revision, actor.user_id, key, event.orderCode, event.status, event.occurredAt,
+        { outcome, previous_status: shipment.status, new_status: update?.status ?? shipment.status }],
+    );
+    let auditEvent = audit.rows[0];
+    if (!auditEvent) {
+      outcome = 'duplicate';
+      ({ rows: [auditEvent] } = await client.query(
+        'SELECT event_id, received_at FROM shipment_events WHERE event_key = $1', [key],
+      ));
+    } else if (update) {
+      await applyGhnStatus(client, shipment, event, update);
+    }
+    const { rows: [current] } = await client.query(
+      `SELECT ${orderShipmentColumns} FROM shipments sh WHERE shipment_id = $1`, [id],
+    );
+    return { shipment: current, synchronization: { outcome, eventId: auditEvent.event_id,
+      ghnStatus: event.status, ghnStatusAt: event.occurredAt, synchronizedAt: auditEvent.received_at } };
+  });
+}
+
 async function processLockedGhnEvent(client, event, { scope, verifyLink, assessStatus }) {
   const columns = `shipment_id, order_id, revision, approval_status, approval_revision, status, shipped_at,
     ghn_order_code, ghn_order_state, ghn_create_reference, shipping_details,
@@ -632,6 +808,7 @@ async function processLockedGhnEvent(client, event, { scope, verifyLink, assessS
 
   let outcome = 'applied';
   let creation;
+  let statuses;
   if (!shipment) outcome = 'unmatched_order';
   else if (event.reference && event.reference !== shipment.ghn_create_reference) outcome = 'reference_mismatch';
   else if (['CANCELLED', 'RETURNED'].includes(shipment.status)
@@ -646,19 +823,15 @@ async function processLockedGhnEvent(client, event, { scope, verifyLink, assessS
   }
 
   if (outcome === 'applied' && ['create', 'switch_status'].includes(event.type)) {
-    const statusEvent = shipment.shipping_details?.ghn_webhook_status;
-    // PostgreSQL rounds to microseconds. Keep the original precision for status ordering per order.
-    const stale = statusEvent
-      ? statusEvent.order_code === event.orderCode && statusEvent.occurred_at >= event.occurredAt
-      : shipment.stale_status;
     if (shipment.status === 'DELIVERED') {
       outcome = 'closed_shipment';
-    } else if (stale) {
+    } else if (isStaleGhnStatus(shipment, event)) {
       outcome = 'stale';
     } else {
       const update = await assessStatus(shipment, event);
       outcome = update.outcome || outcome;
       await applyGhnStatus(client, shipment, event, update);
+      statuses = { previous_status: shipment.status, new_status: update.status ?? shipment.status };
     }
   }
 
@@ -679,7 +852,7 @@ async function processLockedGhnEvent(client, event, { scope, verifyLink, assessS
   }
 
   await client.query('UPDATE shipment_events SET payload = $2::jsonb WHERE event_id = $1',
-    [eventId, { ...event.details, outcome }]);
+    [eventId, { ...event.details, ...statuses, outcome }]);
   return outcome;
 }
 
@@ -711,6 +884,8 @@ function applyGhnWebhook(event, reconciliation) {
 
 module.exports = {
   applyGhnWebhook,
+  getGhnSyncLink,
+  applyGhnOrderInfo,
   applyGhnStatus,
   linkGhnOrder,
   withGhnTransaction,
@@ -718,6 +893,8 @@ module.exports = {
   create,
   findAllForAdmin,
   findAllForOrder,
+  manualTrackingStatuses,
+  updateManualStatus,
   updateStatus,
   updateDetails,
   createForHarvest,

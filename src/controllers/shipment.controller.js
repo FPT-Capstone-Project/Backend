@@ -1,4 +1,5 @@
 const shipmentService = require('../services/shipment.service');
+const AppError = require('../utils/app-error');
 
 async function create(req, res) {
   const shipment = await shipmentService.createShipment(req.body || {});
@@ -33,6 +34,15 @@ async function updateDetails(req, res) {
   res.json({ message: 'Shipment details updated successfully', data: shipment });
 }
 
+async function updateManualStatus(req, res) {
+  try {
+    res.json({ data: await shipmentService.updateManualStatus(req.params.id, req.body, req.user) });
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError('Manual shipment status update failed', 500, 'MANUAL_STATUS_PROCESSING');
+  }
+}
+
 async function confirmReceived(req, res) {
   const shipment = await shipmentService.confirmReceived(
     req.params.id, req.user, req.body?.deliveryVerified, req.body?.verificationNote,
@@ -60,5 +70,9 @@ async function createGhn(req, res) {
   res.status(status).json({ data });
 }
 
-module.exports = { create, adminList, orderList, updateStatus, updateDetails, confirmReceived,
-  quoteGhn, approveGhn, createGhn };
+async function syncGhnStatus(req, res) {
+  res.json({ data: await shipmentService.syncGhnStatus(req.params.shipmentId, req.body, req.user) });
+}
+
+module.exports = { create, adminList, orderList, updateStatus, updateDetails, updateManualStatus, confirmReceived,
+  quoteGhn, approveGhn, createGhn, syncGhnStatus };

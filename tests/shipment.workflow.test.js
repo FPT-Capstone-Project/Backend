@@ -63,19 +63,7 @@ async function setupDatabase() {
     'utf8',
   ));
   await db.exec(require('node:fs').readFileSync('migrations/041_decouple_harvest_and_shipment.sql', 'utf8'));
-  await db.exec(`
-    ALTER TABLE shipments ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
-    ALTER TABLE shipments ADD COLUMN ghn_order_code TEXT;
-    ALTER TABLE shipments ADD COLUMN ghn_order_state TEXT;
-    ALTER TABLE shipments ADD COLUMN ghn_raw_status TEXT;
-    ALTER TABLE shipments ADD COLUMN ghn_delivery_reported_at TIMESTAMPTZ;
-    CREATE TABLE shipment_events (
-      event_id BIGSERIAL PRIMARY KEY, shipment_id INTEGER, revision INTEGER, actor_user_id INTEGER,
-      event_type TEXT NOT NULL, event_key TEXT NOT NULL UNIQUE, ghn_order_code TEXT,
-      ghn_raw_status TEXT, occurred_at TIMESTAMPTZ, received_at TIMESTAMPTZ DEFAULT NOW(),
-      processed_at TIMESTAMPTZ, payload JSONB NOT NULL
-    );
-  `);
+  await db.exec(require('node:fs').readFileSync('migrations/046_add_ghn_shipment_integration.sql', 'utf8'));
   return db;
 }
 
@@ -236,6 +224,7 @@ test('customers see only their own order shipments while staff can see any order
     assert.equal(ownOrder.orderId, 23);
     assert.equal(ownOrder.total, 1);
     assert.equal(ownOrder.shipments[0].status, 'PENDING');
+    assert.deepEqual(ownOrder.shipments[0].events, []);
 
     const noShipments = await service.listShipmentsForOrder(24, customer);
     assert.equal(noShipments.total, 0);
@@ -274,6 +263,26 @@ test('shipment updates reject invalid status and return 404 for missing shipment
   }
 });
 
+test('manual shipment service validates input and delegates with the authenticated actor', async (t) => {
+  const service = loadShipmentService({});
+  const model = require('../src/models/shipment.model');
+  const update = t.mock.method(model, 'updateManualStatus', () => ({ changed: true }));
+  const actor = { user_id: 2, role_id: 2 };
+  for (const body of [undefined, [], {}, { reason: 'OK' }, { status: 'PICKED_UP' },
+    { status: 'SHIPPED', reason: 'OK' }, { status: 'PICKED_UP', reason: '  ' },
+    { status: 'PICKED_UP', reason: 'x'.repeat(1001) }, { status: 'PICKED_UP', reason: 'a\0b' },
+    ...['actor_user_id', 'source', 'updated_at'].map((field) => ({ status: 'PICKED_UP', reason: 'OK', [field]: 'override' })),
+  ]) {
+    assert.throws(() => service.updateManualStatus(5, body, actor), { statusCode: 400 });
+  }
+  const body = { status: 'PICKED_UP', reason: '  Đã bàn giao  ' };
+  assert.throws(() => service.updateManualStatus(0, body, actor), { statusCode: 400 });
+  assert.throws(() => service.updateManualStatus(5, body, { user_id: 7, role_id: 3 }), { statusCode: 403 });
+  assert.equal(update.mock.callCount(), 0);
+  assert.deepEqual(service.updateManualStatus('5', body, actor), { changed: true });
+  assert.deepEqual(update.mock.calls[0].arguments, [5, 'PICKED_UP', 'Đã bàn giao', actor]);
+});
+
 test('shipment routes restrict listing and status changes to staff roles', async () => {
   const userModelPath = require.resolve('../src/models/user.model');
   const authServicePath = require.resolve('../src/services/auth.service');
@@ -303,10 +312,12 @@ test('shipment routes restrict listing and status changes to staff roles', async
       adminList: handler('list'),
       orderList: handler('orderList'),
       updateStatus: handler('update'),
+      updateManualStatus: handler('updateManualStatus'),
       updateDetails: handler('updateDetails'),
       quoteGhn: handler('quoteGhn'),
       approveGhn: handler('approveGhn'),
       createGhn: handler('createGhn'),
+      syncGhnStatus: handler('syncGhnStatus'),
     },
   };
   delete require.cache[authMiddlewarePath];

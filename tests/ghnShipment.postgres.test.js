@@ -95,6 +95,7 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
   const orders = new Map();
   let onCreate;
   let onFee;
+  let onDetail;
   const json = (code, data, message) => new Response(JSON.stringify({ code, data, message }), { status: code });
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     assert.equal(url.host, 'dev-online-gateway.ghn.vn');
@@ -129,6 +130,7 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
       }
       case 'detail': {
         const order = [...orders.values()].find((value) => value.order_code === url.searchParams.get('order_code'));
+        if (onDetail) return onDetail(order);
         return order ? json(200, order) : json(400, null, 'Đơn hàng không tồn tại');
       }
       case 'create': return onCreate(body);
@@ -528,5 +530,294 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
     assert.equal((await receive({ verificationNote: 'Verified the current GHN carrier delivery.' })).status, 200);
     assert.equal((await shipment(13)).confirmed_by_role_id, 1);
     assert.equal((await events(13, 'RECEIPT_CONFIRMED'))[0].payload.source, 'ADMIN_OVERRIDE');
+  });
+
+  const sync = (id, role, body) => ghRequest(id, 'sync-ghn-status', body, role);
+  const orderHistory = (id, role) => apiRequest('/api/shipments/orders/' + id, undefined, role, 'GET');
+  const syncType = 'GHN_ORDER_INFO_SYNC';
+
+  await t.test('sync requires authenticated staff, a linked GHN order and the permitted shop scope', async () => {
+    onCreate = async (body) => json(200, { order_code: createAtGhn(body).order_code, total_fee: 24000 });
+    await prepare(20);
+    await seed(21);
+    const before = calls.length;
+    assert.equal((await fetchLocal(host + '/api/shipments/20/sync-ghn-status', { method: 'POST' })).status, 401);
+    assert.equal((await sync(20, 3)).status, 403);
+    assert.equal((await sync(20, 2, { orderCode: 'manual' })).status, 400);
+    assert.equal((await sync(999, 2)).status, 404);
+    assert.equal((await (await sync(20, 2)).json()).code, 'GHN_ORDER_CODE_REQUIRED');
+    assert.equal((await (await sync(21, 1)).json()).code, 'GHN_NOT_LINKED');
+    assert.equal(calls.length, before);
+
+    assert.equal((await create(20)).status, 200);
+    const shopId = env.ghnShopId;
+    const afterCreate = calls.length;
+    try {
+      env.ghnShopId = '13';
+      const denied = await sync(20, 2);
+      assert.equal(denied.status, 403);
+      assert.equal((await denied.json()).code, 'GHN_SCOPE');
+      assert.equal(calls.length, afterCreate);
+    } finally {
+      env.ghnShopId = shopId;
+    }
+  });
+
+  await t.test('sync records Farm pickup and Admin delivery and keeps receipt separate', async () => {
+    await prepare(22);
+    assert.equal((await create(22)).status, 200);
+    const order = orders.get((await shipment(22)).ghn_create_reference);
+    const setStatus = (status, updated_date) => Object.assign(order, { status, updated_date });
+    setStatus('picked', '2026-11-21T08:01:00.123456Z');
+    const [pickup, repeat] = await Promise.all([sync(22, 2), sync(22, 2)]);
+    assert.equal(pickup.status, 200, await pickup.clone().text());
+    assert.equal(repeat.status, 200);
+    const results = await Promise.all([pickup.json(), repeat.json()]);
+    assert.deepEqual(results.map(({ data }) => data.synchronization.outcome).sort(), ['applied', 'duplicate']);
+    const { shipment: picked, synchronization: firstSync } = results[0].data;
+    assert.equal(picked.status, 'SHIPPED');
+    assert.equal(picked.ghn_order_code, order.order_code);
+    assert.equal(firstSync.eventId, results[1].data.synchronization.eventId);
+    const [audit] = await events(22, syncType);
+    assert.equal(audit.actor_user_id, 2);
+    assert.equal(audit.ghn_order_code, order.order_code);
+    assert.equal(audit.ghn_raw_status, 'picked');
+    assert.equal(audit.received_at.toISOString(), firstSync.synchronizedAt);
+    assert.deepEqual(audit.payload, { previous_status: 'PENDING', new_status: 'SHIPPED', outcome: 'applied' });
+    assert.equal((await events(22, syncType)).length, 1);
+
+    setStatus('delivered', '2026-11-21T08:03:00.123456Z');
+    assert.equal((await sync(22, 1)).status, 200);
+    const delivered = await shipment(22);
+    assert.equal(delivered.ghn_raw_status, 'delivered');
+    assert.ok(delivered.ghn_delivery_reported_at);
+    assert.equal(delivered.status, 'SHIPPED');
+    assert.equal(delivered.confirmed_at, null);
+    assert.equal((await events(22, syncType)).find((e) => e.ghn_raw_status === 'delivered').actor_user_id, 1);
+
+    const older = '2026-11-21T08:03:00.123455Z';
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      assert.equal((await callback(order, 'delivering', older)).status, 204);
+    }
+    assert.equal((await events(22, 'GHN_WEBHOOK_SWITCH_STATUS')).length, 1);
+    setStatus('delivering', older);
+    const stale = (await (await sync(22, 1)).json()).data;
+    assert.equal(stale.synchronization.outcome, 'stale');
+    assert.equal(stale.shipment.ghn_raw_status, 'delivered');
+    assert.equal(stale.shipment.adminConfirmation.eligible, true);
+    assert.equal((await ghRequest(22, 'confirm-received', {
+      verificationNote: 'Internal staff verification detail.',
+    }, 1, 'PATCH')).status, 200);
+
+    await observer.query("INSERT INTO users (user_id, role_id, email) VALUES (4, 3, 'other@example.test')");
+    assert.equal((await orderHistory(22, 4)).status, 404);
+    for (const role of [1, 2, 3]) {
+      const response = await orderHistory(22, role);
+      assert.equal(response.status, 200, await response.clone().text());
+      const { orderId, data: [tracked], total } = await response.json();
+      assert.equal(orderId, 22);
+      assert.equal(total, 1);
+      assert.equal(tracked.shipment_id, 22);
+      assert.equal(tracked.harvest_request_id, 22);
+      assert.equal(tracked.tracking_code, order.order_code);
+      assert.equal(tracked.ghn_order_state, 'CREATED');
+      assert.ok(tracked.ghn_status_at);
+      assert.equal(tracked.ghn_raw_status, 'delivered');
+      assert.equal(tracked.status, 'DELIVERED');
+      assert.equal(tracked.receiptConfirmation.confirmed, true);
+      assert.deepEqual(tracked.events.slice(0, 5).map(({ source, outcome }) => [source, outcome]), [
+        ['CREATE_RESPONSE', 'applied'], ['ORDER_INFO', 'applied'], ['WEBHOOK', 'stale'],
+        ['ORDER_INFO', 'stale'], ['ORDER_INFO', 'applied'],
+      ]);
+      const pickedEvent = tracked.events.find(({ eventId }) => eventId === firstSync.eventId);
+      assert.equal(pickedEvent.previousStatus, 'PENDING');
+      assert.equal(pickedEvent.newStatus, 'SHIPPED');
+      assert.equal(pickedEvent.actorUserId, role === 3 ? null : 2);
+      assert.doesNotMatch(JSON.stringify(tracked), /payload|event_key|shipping_details|ghn_create_reference|Internal staff verification detail/);
+    }
+    setStatus('cancel', '2026-11-21T08:05:00Z');
+    const closed = (await (await sync(22, 1)).json()).data;
+    assert.equal(closed.synchronization.outcome, 'closed_shipment');
+    assert.equal(closed.shipment.status, 'DELIVERED');
+    assert.equal(closed.shipment.ghn_raw_status, 'delivered');
+  });
+
+  await t.test('sync classifies GHN failures and rolls back when its audit cannot be written', async () => {
+    await prepare(23);
+    assert.equal((await create(23)).status, 200);
+    const order = orders.get((await shipment(23)).ghn_create_reference);
+    const check = async (status, code) => {
+      const response = await sync(23, 2);
+      assert.equal(response.status, status, await response.clone().text());
+      const body = await response.json();
+      assert.equal(body.code, code);
+      assert.ok(body.message);
+      assert.ok(!JSON.stringify(body).includes(config.ghnToken));
+    };
+    try {
+      onDetail = () => { throw new Error('simulated transport timeout'); };
+      await check(503, 'GHN_UNAVAILABLE');
+      onDetail = () => json(401, null, config.ghnToken);
+      await check(503, 'GHN_AUTH');
+      onDetail = () => json(400, null, 'Đơn hàng không tồn tại');
+      await check(404, 'GHN_ORDER_NOT_FOUND');
+      onDetail = () => json(200, { ...order, client_order_code: 'different-reference' });
+      await check(503, 'GHN_ORDER_INFO');
+      onDetail = () => json(200, { ...order, updated_date: 'invalid' });
+      await check(503, 'GHN_ORDER_INFO');
+      onDetail = () => json(200, { ...order, status: 'unknown_to_backend' });
+      await check(503, 'GHN_UNMAPPED_STATUS');
+    } finally {
+      onDetail = undefined;
+    }
+    Object.assign(order, { status: 'delivering', updated_date: '2026-11-21T08:04:00Z' });
+    await observer.query("ALTER TABLE shipment_events ADD CONSTRAINT ghntest_reject_sync CHECK (event_type <> 'GHN_ORDER_INFO_SYNC') NOT VALID");
+    try {
+      await check(500, 'GHN_PROCESSING');
+      assert.equal((await shipment(23)).status, 'PENDING');
+      assert.equal((await events(23, syncType)).length, 0);
+    } finally {
+      await observer.query('ALTER TABLE shipment_events DROP CONSTRAINT ghntest_reject_sync');
+    }
+    assert.equal((await sync(23, 2)).status, 200);
+    assert.equal((await shipment(23)).status, 'IN_TRANSIT');
+  });
+
+  const manualType = 'MANUAL_STATUS_UPDATE';
+  const manual = (id, status, role = 2, reason = '  Đã kiểm tra với đơn vị vận chuyển  ') =>
+    ghRequest(id, 'manual-status', { status, reason }, role, 'PATCH');
+  const notifications = async (id) => (await observer.query(
+    "SELECT message FROM notifications WHERE reference_type = 'ORDER' AND reference_id = $1", [id],
+  )).rows.map(({ message }) => message);
+
+  await t.test('Admin and Farm record each manual step once, with the correct actor and notifications', async () => {
+    for (const [id, role] of [[30, 1], [31, 2]]) {
+      await seed(id);
+      const before = await shipment(id);
+      const steps = ['PICKED_UP', 'DELIVERING', 'DELIVERED'];
+      const first = await Promise.all([manual(id, steps[0], role), manual(id, steps[0], role)]);
+      assert.deepEqual(first.map(({ status }) => status), [200, 200]);
+      const responses = await Promise.all(first.map((response) => response.json()));
+      assert.deepEqual(responses.map(({ data }) => data.changed).sort(), [false, true]);
+      assert.deepEqual(responses[0].data.manualTracking, responses[1].data.manualTracking);
+      for (const step of steps.slice(1)) {
+        const response = await manual(id, step, role);
+        assert.equal(response.status, 200, await response.clone().text());
+        const { data } = await response.json();
+        assert.equal(data.changed, true);
+        assert.equal(data.manualTracking.status, step);
+      }
+      const audit = (await events(id, manualType)).sort((a, b) => a.occurred_at - b.occurred_at);
+      assert.equal(new Set(audit.map((row) => row.event_key)).size, 3);
+      for (const [index, entry] of audit.entries()) {
+        assert.equal(entry.shipment_id, id);
+        assert.equal(entry.actor_user_id, role);
+        assert.ok(entry.occurred_at);
+        assert.deepEqual(entry.payload, { source: 'MANUAL', actor_role_id: role, outcome: 'applied',
+          previous_status: steps[index - 1] ?? null, new_status: steps[index], reason: 'Đã kiểm tra với đơn vị vận chuyển' });
+      }
+      assert.deepEqual(await notifications(id), [
+        `Đơn hàng #${id}: Đã bàn giao cho đơn vị vận chuyển.`,
+        `Đơn hàng #${id}: Đơn hàng đang được giao.`,
+        `Đơn hàng #${id}: Đơn hàng đã được xác nhận giao thành công.`,
+      ]);
+      assert.deepEqual(await shipment(id), before);
+    }
+  });
+
+  await t.test('manual status rejects invalid permissions, bodies, transitions and closed shipments', async () => {
+    await seed(32);
+    await seed(33);
+    await seed(34);
+    await observer.query("UPDATE shipments SET status = CASE WHEN shipment_id = 33 THEN 'CANCELLED' ELSE 'RETURNED' END WHERE shipment_id IN (33, 34)");
+    assert.equal((await manual(32, 'PICKED_UP', 3)).status, 403);
+    assert.equal((await manual(999, 'PICKED_UP')).status, 404);
+    for (const body of [{ status: 'PICKED_UP' }, { reason: 'OK' }, { status: 'SHIPPED', reason: 'OK' }]) {
+      assert.equal((await ghRequest(32, 'manual-status', body, 2, 'PATCH')).status, 400);
+    }
+    assert.equal((await manual(32, 'DELIVERING')).status, 409);
+    assert.equal((await manual(32, 'PICKED_UP')).status, 200);
+    assert.equal((await manual(32, 'DELIVERED')).status, 409);
+    assert.equal((await manual(32, 'DELIVERING')).status, 200);
+    assert.equal((await manual(32, 'PICKED_UP')).status, 409);
+    assert.equal((await manual(33, 'PICKED_UP')).status, 409);
+    assert.equal((await manual(34, 'PICKED_UP')).status, 409);
+  });
+
+  await t.test('manual status and notification roll back when the audit insert fails', async () => {
+    await seed(35);
+    await observer.query("ALTER TABLE shipment_events ADD CONSTRAINT ghntest_reject_manual CHECK (event_type <> 'MANUAL_STATUS_UPDATE') NOT VALID");
+    try {
+      const failed = await manual(35, 'PICKED_UP');
+      assert.equal(failed.status, 500);
+      assert.deepEqual(await failed.json(), {
+        message: 'Manual shipment status update failed', code: 'MANUAL_STATUS_PROCESSING',
+      });
+      assert.deepEqual(await events(35, manualType), []);
+      assert.deepEqual(await notifications(35), []);
+      const { data: [record] } = await (await orderHistory(35, 2)).json();
+      assert.equal(record.manualTracking, null);
+      assert.equal(record.tracking.status, 'PENDING');
+    } finally {
+      await observer.query('ALTER TABLE shipment_events DROP CONSTRAINT ghntest_reject_manual');
+    }
+    assert.equal((await manual(35, 'PICKED_UP')).status, 200);
+  });
+
+  await t.test('manual delivery works during a GHN outage and stays visible when older carrier updates arrive', async () => {
+    await prepare(36);
+    assert.equal((await create(36)).status, 200);
+    const linked = await shipment(36);
+    const order = orders.get(linked.ghn_create_reference);
+    const fulfillment = () => observer.query(
+      'SELECT hr.status AS request_status, s.status AS session_status, h.status AS harvest_status'
+        + ' FROM harvest_requests hr JOIN cultivation_sessions s USING (session_id)'
+        + ' JOIN harvests h USING (harvest_request_id, session_id) WHERE hr.harvest_request_id = 36',
+    );
+    const before = (await fulfillment()).rows;
+    const callsBefore = calls.length;
+    onDetail = () => { throw new Error('GHN unavailable'); };
+    try {
+      for (const step of ['PICKED_UP', 'DELIVERING', 'DELIVERED']) {
+        const response = await manual(36, step);
+        assert.equal(response.status, 200, await response.clone().text());
+      }
+      assert.equal(calls.length, callsBefore);
+    } finally {
+      onDetail = undefined;
+    }
+    assert.deepEqual(await shipment(36), linked);
+    assert.deepEqual((await fulfillment()).rows, before);
+    assert.equal((await ghRequest(36, 'confirm-received', {}, 3, 'PATCH')).status, 409);
+
+    assert.equal((await callback(order, 'delivering', '2026-11-21T08:03:00Z')).status, 204);
+    assert.equal((await callback(order, 'picked', '2026-11-21T08:02:00Z')).status, 204);
+    assert.equal((await orderHistory(36, 4)).status, 404);
+    for (const role of [2, 3]) {
+      const { data: [record] } = await (await orderHistory(36, role)).json();
+      assert.equal(record.status, 'IN_TRANSIT');
+      assert.equal(record.ghn_raw_status, 'delivering');
+      assert.equal(record.receiptConfirmation.confirmed, false);
+      assert.equal(record.tracking.status, 'DELIVERED');
+      assert.equal(record.tracking.source, 'MANUAL');
+      assert.equal(record.tracking.latestUpdate.source, 'MANUAL');
+      const audit = record.events.filter((event) => event.source === 'MANUAL');
+      assert.equal(audit.length, 3);
+      assert.equal(record.manualTracking.status, 'DELIVERED');
+      assert.equal(record.manualTracking.reason, role === 2 ? 'Đã kiểm tra với đơn vị vận chuyển' : null);
+      assert.equal(audit[2].reason, record.manualTracking.reason);
+      assert.equal(audit[2].actorUserId, role === 2 ? 2 : null);
+      assert.equal(audit[2].actorRoleId, role === 2 ? 2 : null);
+      assert.equal(record.events.find((event) => event.ghnRawStatus === 'picked').outcome, 'stale');
+    }
+
+    assert.equal((await callback(order, 'delivered', new Date(Date.now() + 1000).toISOString())).status, 204);
+    const { data: [record] } = await (await orderHistory(36, 3)).json();
+    assert.equal(record.tracking.status, 'DELIVERED');
+    assert.equal(record.tracking.source, 'GHN');
+    assert.equal(record.tracking.latestUpdate.source, 'GHN');
+    assert.equal(record.manualTracking.status, 'DELIVERED');
+    assert.equal((await ghRequest(36, 'confirm-received', {}, 3, 'PATCH')).status, 200);
+    assert.deepEqual((await fulfillment()).rows, before);
   });
 });
