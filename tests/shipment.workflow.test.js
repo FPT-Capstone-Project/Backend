@@ -242,6 +242,29 @@ test('customers see only their own order shipments while staff can see any order
   }
 });
 
+test('reopening delivery restores the approved parcel quote for staff before a GHN order exists', async () => {
+  const db = await setupDatabase();
+  try {
+    const service = loadShipmentService(db);
+    const parcel = { weight: 800, length: 20, width: 15, height: 10 };
+    const expiresAt = '2026-12-16T04:00:00Z';
+    const requiredNote = 'CHOXEMHANGKHONGTHU';
+    await db.query(`UPDATE shipments SET approval_status='APPROVED', approved_by=7, approved_at=now(),
+      approval_revision=revision, ghn_order_state='NOT_CREATED', shipping_fee_payment_status='UNVERIFIED',
+      estimated_shipping_fee=23000, fee_quoted_at=now(), shipping_details=$1 WHERE shipment_id=5`,
+    [JSON.stringify({ parcel, ghn_quote: { revision: 1, expires_at: expiresAt, body: { required_note: requiredNote } } })]);
+    const staff = await service.listShipmentsForOrder(23, { user_id: 1, role_id: 2 });
+    assert.deepEqual(staff.shipments[0].ghn_parcel, parcel);
+    assert.deepEqual(staff.shipments[0].ghn_quote, {
+      shipmentId: 5, revision: 1, estimatedShippingFee: 23000, expiresAt, requiredNote, approvalStatus: 'APPROVED',
+    });
+    const customer = await service.listShipmentsForOrder(23, { user_id: 7, role_id: 3 });
+    assert.equal(customer.shipments[0].ghn_quote, null);
+  } finally {
+    await db.close();
+  }
+});
+
 test('shipment updates reject invalid status and return 404 for missing shipments', async () => {
   const db = await setupDatabase();
   try {

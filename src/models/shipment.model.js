@@ -183,7 +183,17 @@ async function findAllForOrder(orderId, actor) {
   }
 
   const result = await pool.query(
-    `SELECT ${orderShipmentColumns}, COALESCE((
+    `SELECT ${orderShipmentColumns},
+       CASE WHEN NOT $2::boolean THEN sh.shipping_details->'parcel' END AS ghn_parcel,
+       CASE WHEN NOT $2::boolean AND sh.shipping_details #>> '{ghn_quote,revision}' = sh.revision::text
+         AND sh.estimated_shipping_fee IS NOT NULL THEN jsonb_build_object(
+           'shipmentId', sh.shipment_id, 'revision', sh.revision,
+           'estimatedShippingFee', sh.estimated_shipping_fee,
+           'expiresAt', sh.shipping_details #>> '{ghn_quote,expires_at}',
+           'requiredNote', sh.shipping_details #>> '{ghn_quote,body,required_note}',
+           'approvalStatus', CASE WHEN sh.approval_revision = sh.revision AND sh.approval_status = 'APPROVED'
+             THEN 'APPROVED' ELSE 'PENDING' END) END AS ghn_quote,
+       COALESCE((
        SELECT jsonb_agg(jsonb_build_object(
          'eventId', e.event_id::text, 'eventType', e.event_type,
          'previousStatus', e.payload->>'previous_status', 'newStatus', e.payload->>'new_status',
