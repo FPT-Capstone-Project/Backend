@@ -348,6 +348,7 @@ async function stopLiveSession(liveToken) {
 }
 
 module.exports = {
+  listLocations: () => cameraModel.listLocations(),
   getAllCameras,
   getCameraById,
   createCamera,

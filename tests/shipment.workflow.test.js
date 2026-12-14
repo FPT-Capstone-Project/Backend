@@ -84,6 +84,36 @@ function loadShipmentService(db) {
   return require('../src/services/shipment.service');
 }
 
+test('a delivery timestamp needs carrier evidence before the customer can confirm receipt', async () => {
+  const db = await setupDatabase();
+  try {
+    loadShipmentService(db);
+    const model = require('../src/models/shipment.model');
+    await db.exec(`
+      INSERT INTO cultivation_sessions (session_id, order_id) VALUES (1, 23);
+      INSERT INTO harvest_requests (harvest_request_id, session_id, harvest_method) VALUES (1, 1, 'DELIVERY');
+      INSERT INTO harvests (session_id, harvest_request_id, status) VALUES (1, 1, 'COMPLETED');
+      UPDATE shipments SET status = 'IN_TRANSIT', harvest_request_id = 1, ghn_order_state = 'CREATED',
+        approval_status = 'PENDING', shipping_fee_payment_status = 'UNVERIFIED',
+        ghn_order_code = 'TEST', ghn_create_reference = 'REF', ghn_raw_status = 'delivered',
+        ghn_delivery_reported_at = now(), ghn_status_at = now() WHERE shipment_id = 5;
+    `);
+    const customer = { user_id: 7, role_id: 3 };
+    const before = (await model.findAllForAdmin()).shipments[0].adminConfirmation;
+    assert.equal(before.eligible, false);
+    assert.equal(before.reason, 'GHN_DELIVERY_UNVERIFIED');
+    await assert.rejects(model.confirmReceived(5, customer), /GHN delivery must be reported/);
+    const result = await model.applyGhnOrderInfo(5, await model.getGhnSyncLink(5),
+      { status: 'delivered', occurredAt: '2025-01-01T00:00:00Z', orderCode: 'TEST' },
+      { user_id: 8 }, () => ({ reportedDelivery: true }));
+    assert.equal(result.shipment.adminConfirmation.eligible, true);
+    await model.confirmReceived(5, customer);
+    assert.equal((await model.findAllForAdmin()).shipments[0].status, 'DELIVERED');
+  } finally {
+    await db.close();
+  }
+});
+
 test('staff can manually create one active shipment for an order', async () => {
   const db = await setupDatabase();
   try {
@@ -237,6 +267,29 @@ test('customers see only their own order shipments while staff can see any order
     const staffOrder = await service.listShipmentsForOrder(25, { user_id: 1, role_id: 1 });
     assert.equal(staffOrder.orderId, 25);
     assert.equal(staffOrder.total, 0);
+  } finally {
+    await db.close();
+  }
+});
+
+test('reopening delivery restores the approved parcel quote for staff before a GHN order exists', async () => {
+  const db = await setupDatabase();
+  try {
+    const service = loadShipmentService(db);
+    const parcel = { weight: 800, length: 20, width: 15, height: 10 };
+    const expiresAt = '2026-12-16T04:00:00Z';
+    const requiredNote = 'CHOXEMHANGKHONGTHU';
+    await db.query(`UPDATE shipments SET approval_status='APPROVED', approved_by=7, approved_at=now(),
+      approval_revision=revision, ghn_order_state='NOT_CREATED', shipping_fee_payment_status='UNVERIFIED',
+      estimated_shipping_fee=23000, fee_quoted_at=now(), shipping_details=$1 WHERE shipment_id=5`,
+    [JSON.stringify({ parcel, ghn_quote: { revision: 1, expires_at: expiresAt, body: { required_note: requiredNote } } })]);
+    const staff = await service.listShipmentsForOrder(23, { user_id: 1, role_id: 2 });
+    assert.deepEqual(staff.shipments[0].ghn_parcel, parcel);
+    assert.deepEqual(staff.shipments[0].ghn_quote, {
+      shipmentId: 5, revision: 1, estimatedShippingFee: 23000, expiresAt, requiredNote, approvalStatus: 'APPROVED',
+    });
+    const customer = await service.listShipmentsForOrder(23, { user_id: 7, role_id: 3 });
+    assert.equal(customer.shipments[0].ghn_quote, null);
   } finally {
     await db.close();
   }

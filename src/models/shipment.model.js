@@ -85,6 +85,15 @@ async function create(shipmentData) {
   }
 }
 
+const carrierStatusEventTypes = "('GHN_WEBHOOK_CREATE', 'GHN_WEBHOOK_SWITCH_STATUS', 'GHN_ORDER_LINKED', 'GHN_ORDER_INFO_SYNC')";
+const hasGhnDeliveryEvidence = `EXISTS (
+  SELECT 1 FROM shipment_events e
+  WHERE e.shipment_id = sh.shipment_id AND e.ghn_order_code = sh.ghn_order_code
+    AND e.occurred_at = sh.ghn_delivery_reported_at
+    AND e.event_type IN ${carrierStatusEventTypes}
+    AND e.ghn_raw_status = 'delivered' AND e.payload->>'outcome' = 'applied'
+)`;
+
 const ghnFeeColumns = `CASE WHEN sh.approval_status = 'APPROVED' AND sh.approval_revision = sh.revision
     THEN sh.estimated_shipping_fee END AS approved_estimated_fee,
   CASE WHEN sh.ghn_order_code IS NOT NULL THEN COALESCE(
@@ -132,7 +141,7 @@ async function findAllForAdmin() {
               AND sh.ghn_raw_status IN ('delivered', 'DELIVERED') AND sh.ghn_delivery_reported_at IS NOT NULL
               AND ${ghnDeliveryEvidence}
               AND EXISTS (SELECT 1 FROM harvest_requests hr JOIN harvests h USING (harvest_request_id)
-                WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.status <> 'CANCELLED'
+                WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.status IS DISTINCT FROM 'CANCELLED'
                   AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED'),
               'reason', CASE WHEN sh.confirmed_at IS NOT NULL THEN 'ALREADY_CONFIRMED'
                 WHEN sh.status IN ('CANCELLED', 'RETURNED') THEN 'SHIPMENT_CLOSED'
@@ -140,7 +149,7 @@ async function findAllForAdmin() {
                 WHEN sh.ghn_raw_status NOT IN ('delivered', 'DELIVERED') OR sh.ghn_raw_status IS NULL THEN 'GHN_NOT_DELIVERED'
                 WHEN sh.ghn_delivery_reported_at IS NULL OR NOT (${ghnDeliveryEvidence}) THEN 'GHN_DELIVERY_UNVERIFIED'
                 WHEN NOT EXISTS (SELECT 1 FROM harvest_requests hr JOIN harvests h USING (harvest_request_id)
-                  WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.status <> 'CANCELLED'
+                  WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.status IS DISTINCT FROM 'CANCELLED'
                     AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED') THEN 'HARVEST_NOT_ELIGIBLE'
                 ELSE CASE WHEN ${manualDeliveryEvidence} THEN 'MANUALLY_DELIVERED'
                   ELSE 'GHN_DELIVERED' END END,
@@ -166,7 +175,7 @@ const orderShipmentColumns = `shipment_id, order_id, address, recipient_name, re
               AND ghn_raw_status IN ('delivered', 'DELIVERED') AND ghn_delivery_reported_at IS NOT NULL
               AND ${ghnDeliveryEvidence}
               AND EXISTS (SELECT 1 FROM harvest_requests hr JOIN harvests h USING (harvest_request_id)
-                WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.status <> 'CANCELLED'
+                WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.status IS DISTINCT FROM 'CANCELLED'
                   AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED'),
               'reason', CASE WHEN confirmed_at IS NOT NULL THEN 'ALREADY_CONFIRMED'
                 WHEN status IN ('CANCELLED', 'RETURNED') THEN 'SHIPMENT_CLOSED'
@@ -174,7 +183,7 @@ const orderShipmentColumns = `shipment_id, order_id, address, recipient_name, re
                 WHEN ghn_raw_status NOT IN ('delivered', 'DELIVERED') OR ghn_raw_status IS NULL THEN 'GHN_NOT_DELIVERED'
                 WHEN ghn_delivery_reported_at IS NULL OR NOT (${ghnDeliveryEvidence}) THEN 'GHN_DELIVERY_UNVERIFIED'
                 WHEN NOT EXISTS (SELECT 1 FROM harvest_requests hr JOIN harvests h USING (harvest_request_id)
-                  WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.status <> 'CANCELLED'
+                  WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.status IS DISTINCT FROM 'CANCELLED'
                     AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED') THEN 'HARVEST_NOT_ELIGIBLE'
                 ELSE CASE WHEN ${manualDeliveryEvidence} THEN 'MANUALLY_DELIVERED'
                   ELSE 'GHN_DELIVERED' END END,
@@ -221,7 +230,17 @@ async function findAllForOrder(orderId, actor) {
   }
 
   const result = await pool.query(
-    `SELECT ${orderShipmentColumns}, COALESCE((
+    `SELECT ${orderShipmentColumns},
+       CASE WHEN NOT $2::boolean THEN sh.shipping_details->'parcel' END AS ghn_parcel,
+       CASE WHEN NOT $2::boolean AND sh.shipping_details #>> '{ghn_quote,revision}' = sh.revision::text
+         AND sh.estimated_shipping_fee IS NOT NULL THEN jsonb_build_object(
+           'shipmentId', sh.shipment_id, 'revision', sh.revision,
+           'estimatedShippingFee', sh.estimated_shipping_fee,
+           'expiresAt', sh.shipping_details #>> '{ghn_quote,expires_at}',
+           'requiredNote', sh.shipping_details #>> '{ghn_quote,body,required_note}',
+           'approvalStatus', CASE WHEN sh.approval_revision = sh.revision AND sh.approval_status = 'APPROVED'
+             THEN 'APPROVED' ELSE 'PENDING' END) END AS ghn_quote,
+       COALESCE((
        SELECT jsonb_agg(jsonb_build_object(
          'eventId', e.event_id::text, 'eventType', e.event_type,
          'previousStatus', e.payload->>'previous_status', 'newStatus', e.payload->>'new_status',
@@ -795,8 +814,13 @@ async function getGhnSyncLink(id) {
 function applyGhnOrderInfo(id, link, event, actor, assessStatus) {
   return withGhnTransaction(async (client) => {
     const { rows: [shipment] } = await client.query(
-      `SELECT *, ghn_status_at >= $2::timestamptz AS stale_status
-       FROM shipments WHERE shipment_id = $1 FOR UPDATE`, [id, event.occurredAt],
+      `SELECT sh.*, ghn_status_at >= $2::timestamptz AS stale_status,
+              ${hasGhnDeliveryEvidence} AS verified_delivery,
+              EXISTS (SELECT 1 FROM shipment_events e WHERE e.shipment_id = sh.shipment_id
+                AND e.ghn_order_code = sh.ghn_order_code AND e.event_type IN ${carrierStatusEventTypes}
+                AND e.payload->>'outcome' = 'applied' AND e.occurred_at >= $2::timestamptz
+                AND e.ghn_raw_status <> 'delivered') AS conflicting_status
+       FROM shipments sh WHERE shipment_id = $1 FOR UPDATE`, [id, event.occurredAt],
     );
     if (!shipment) throw new AppError('Shipment not found', 404);
     if (shipment.revision !== link.revision || shipment.ghn_order_code !== event.orderCode
@@ -805,18 +829,25 @@ function applyGhnOrderInfo(id, link, event, actor, assessStatus) {
       throw new AppError('Shipment changed during GHN synchronization', 409, 'GHN_LINK_CONFLICT');
     }
 
+    const stale = isStaleGhnStatus(shipment, event);
+    const repairDelivery = stale && shipment.ghn_order_state === 'CREATED'
+      && shipment.ghn_raw_status === 'delivered' && event.status === 'delivered'
+      && !shipment.verified_delivery && !shipment.conflicting_status
+      && ['PENDING', 'SHIPPED', 'IN_TRANSIT'].includes(shipment.status);
     let outcome = 'applied';
     let update;
     if (['DELIVERED', 'CANCELLED', 'RETURNED'].includes(shipment.status) || shipment.ghn_order_state === 'CANCELLED') {
       outcome = 'closed_shipment';
-    } else if (isStaleGhnStatus(shipment, event)) {
+    } else if (stale && !repairDelivery) {
       outcome = 'stale';
     } else {
       update = await assessStatus(shipment, event);
       outcome = update.outcome || outcome;
     }
 
-    const key = ['ghn:sync', id, shipment.revision, event.orderCode, event.occurredAt, event.status].join(':');
+    const keyParts = ['ghn:sync', id, shipment.revision, event.orderCode, event.occurredAt, event.status];
+    if (repairDelivery) keyParts.push('verify-delivery');
+    const key = keyParts.join(':');
     const audit = await client.query(
       `INSERT INTO shipment_events (shipment_id, revision, actor_user_id, event_type, event_key,
          ghn_order_code, ghn_raw_status, occurred_at, processed_at, payload)
@@ -831,6 +862,8 @@ function applyGhnOrderInfo(id, link, event, actor, assessStatus) {
       ({ rows: [auditEvent] } = await client.query(
         'SELECT event_id, received_at FROM shipment_events WHERE event_key = $1', [key],
       ));
+    } else if (repairDelivery && update?.reportedDelivery) {
+      await client.query('UPDATE shipments SET ghn_delivery_reported_at = $2 WHERE shipment_id = $1', [id, event.occurredAt]);
     } else if (update) {
       await applyGhnStatus(client, shipment, event, update);
     }

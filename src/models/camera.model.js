@@ -12,6 +12,17 @@ const cameraColumns = `
   c.status
 `;
 
+async function listLocations() {
+  const { rows } = await pool.query(`
+    SELECT c.camera_id, c.camera_name, c.room_id, r.room_name, f.floor_id, f.floor_number
+    FROM cameras c
+    JOIN cultivation_rooms r ON r.room_id = c.room_id
+    LEFT JOIN cultivation_floors f ON f.floor_id = c.floor_id AND f.room_id = c.room_id
+    ORDER BY r.room_name, c.room_id, f.floor_number, c.camera_id
+  `);
+  return rows;
+}
+
 async function findAll({ cameraId, roomId, status } = {}) {
   const conditions = [];
   const values = [];
@@ -100,6 +111,7 @@ async function removeById(cameraId) {
 }
 
 module.exports = {
+  listLocations,
   findAll,
   findById,
   findFloorById,
