@@ -84,6 +84,36 @@ function loadShipmentService(db) {
   return require('../src/services/shipment.service');
 }
 
+test('a delivery timestamp needs carrier evidence before the customer can confirm receipt', async () => {
+  const db = await setupDatabase();
+  try {
+    loadShipmentService(db);
+    const model = require('../src/models/shipment.model');
+    await db.exec(`
+      INSERT INTO cultivation_sessions (session_id, order_id) VALUES (1, 23);
+      INSERT INTO harvest_requests (harvest_request_id, session_id, harvest_method) VALUES (1, 1, 'DELIVERY');
+      INSERT INTO harvests (session_id, harvest_request_id, status) VALUES (1, 1, 'COMPLETED');
+      UPDATE shipments SET status = 'IN_TRANSIT', harvest_request_id = 1, ghn_order_state = 'CREATED',
+        approval_status = 'PENDING', shipping_fee_payment_status = 'UNVERIFIED',
+        ghn_order_code = 'TEST', ghn_create_reference = 'REF', ghn_raw_status = 'delivered',
+        ghn_delivery_reported_at = now(), ghn_status_at = now() WHERE shipment_id = 5;
+    `);
+    const customer = { user_id: 7, role_id: 3 };
+    const before = (await model.findAllForAdmin()).shipments[0].adminConfirmation;
+    assert.equal(before.eligible, false);
+    assert.equal(before.reason, 'GHN_DELIVERY_UNVERIFIED');
+    await assert.rejects(model.confirmReceived(5, customer), /GHN delivery must be reported/);
+    const result = await model.applyGhnOrderInfo(5, await model.getGhnSyncLink(5),
+      { status: 'delivered', occurredAt: '2025-01-01T00:00:00Z', orderCode: 'TEST' },
+      { user_id: 8 }, () => ({ reportedDelivery: true }));
+    assert.equal(result.shipment.adminConfirmation.eligible, true);
+    await model.confirmReceived(5, customer);
+    assert.equal((await model.findAllForAdmin()).shipments[0].status, 'DELIVERED');
+  } finally {
+    await db.close();
+  }
+});
+
 test('staff can manually create one active shipment for an order', async () => {
   const db = await setupDatabase();
   try {
