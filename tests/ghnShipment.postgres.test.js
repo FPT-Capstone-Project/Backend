@@ -721,8 +721,24 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
         `Đơn hàng #${id}: Đơn hàng đang được giao.`,
         `Đơn hàng #${id}: Đơn hàng đã được xác nhận giao thành công.`,
       ]);
-      assert.deepEqual(await shipment(id), before);
+      const after = await shipment(id);
+      assert.equal(after.status, 'IN_TRANSIT');
+      assert.ok(after.shipped_at);
+      assert.equal(after.delivered_at, before.delivered_at);
+      assert.equal(after.delivery_result, before.delivery_result);
     }
+  });
+
+  await t.test('manual delivery tracking advances fallback lifecycle but receipt confirmation closes shipment', async () => {
+    await seed(37);
+    assert.equal((await manual(37, 'PICKED_UP')).status, 200);
+    assert.equal((await shipment(37)).status, 'SHIPPED');
+    assert.equal((await manual(37, 'DELIVERING')).status, 200);
+    assert.equal((await shipment(37)).status, 'IN_TRANSIT');
+    assert.equal((await manual(37, 'DELIVERED')).status, 200);
+    assert.equal((await shipment(37)).status, 'IN_TRANSIT');
+    assert.equal((await ghRequest(37, 'confirm-received', {}, 3, 'PATCH')).status, 200);
+    assert.equal((await shipment(37)).status, 'DELIVERED');
   });
 
   await t.test('manual status rejects invalid permissions, bodies, transitions and closed shipments', async () => {
@@ -786,7 +802,10 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
     } finally {
       onDetail = undefined;
     }
-    assert.deepEqual(await shipment(36), linked);
+    const manuallyTracked = await shipment(36);
+    assert.equal(manuallyTracked.status, 'IN_TRANSIT');
+    assert.ok(manuallyTracked.shipped_at);
+    assert.equal(manuallyTracked.ghn_order_code, linked.ghn_order_code);
     assert.deepEqual((await fulfillment()).rows, before);
     assert.equal((await ghRequest(36, 'confirm-received', {}, 3, 'PATCH')).status, 409);
 
