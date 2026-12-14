@@ -194,6 +194,7 @@ test('records carrier delivery separately and preserves customer and Farm receip
 test('order owner sees the approved estimate before a GHN code and the latest carrier fee afterwards', async (t) => {
   const { db, post } = await setup(t);
   await db.exec('ALTER TABLE shipments ADD COLUMN address text, ADD COLUMN recipient_phone text, ADD COLUMN recipient_name text');
+  await db.exec("ALTER TABLE harvest_requests ADD COLUMN status text NOT NULL DEFAULT 'COMPLETED'");
   t.mock.method(require('../src/config/db'), 'query', db.query.bind(db));
   const { findAllForOrder } = require('../src/models/shipment.model');
   const owner = { user_id: 7, role_id: 3 };
@@ -204,8 +205,64 @@ test('order owner sees the approved estimate before a GHN code and the latest ca
   await post(event('create', 'ready_to_pick', 1));
   await post(event('update_fee', 'picked', 4, { TotalFee: 23000 }));
   assert.equal(Number((await read()).ghn_actual_fee), 23000);
+  const deliveredAt = time(6);
+  await db.query(
+    `UPDATE shipments SET status = 'IN_TRANSIT', ghn_raw_status = 'delivered',
+       ghn_status_at = $1, ghn_delivery_reported_at = $1 WHERE shipment_id = 1`,
+    [deliveredAt],
+  );
+  await db.query(
+    `INSERT INTO shipment_events (shipment_id, revision, event_type, event_key, ghn_order_code,
+       ghn_raw_status, occurred_at, processed_at, payload)
+     VALUES (1, 1, 'GHN_WEBHOOK_SWITCH_STATUS', 'test:delivered:1', 'GHN1',
+       'delivered', $1, $1, '{"outcome":"applied"}'::jsonb)`,
+    [deliveredAt],
+  );
+  assert.equal((await read()).adminConfirmation.eligible, true);
+  await db.query("UPDATE harvest_requests SET status = 'CANCELLED' WHERE harvest_request_id = 1");
+  assert.equal((await read()).adminConfirmation.eligible, false);
+  await db.query("UPDATE harvest_requests SET status = 'COMPLETED' WHERE harvest_request_id = 1");
   await db.exec("UPDATE shipments SET approval_status='PENDING', approved_by=NULL, approved_at=NULL, approval_revision=NULL WHERE shipment_id=1");
   assert.equal((await read()).approved_estimated_fee, null);
+});
+
+test('manual delivery on a linked GHN shipment enables customer receipt confirmation', async (t) => {
+  const { db, post, shipment } = await setup(t);
+  await post(event('create', 'ready_to_pick', 1));
+  await db.exec(
+    "ALTER TABLE shipments ADD COLUMN address text, ADD COLUMN recipient_phone text, ADD COLUMN recipient_name text",
+  );
+  await db.exec("ALTER TABLE harvest_requests ADD COLUMN status text NOT NULL DEFAULT 'COMPLETED'");
+
+  const pool = require('../src/config/db');
+  t.mock.method(pool, 'query', db.query.bind(db));
+  const service = require('../src/services/shipment.service');
+  const farmOperator = { user_id: 8, role_id: 2 };
+  await service.updateManualStatus(1, { status: 'PICKED_UP', reason: 'Handed to carrier' }, farmOperator);
+  await service.updateManualStatus(1, { status: 'DELIVERING', reason: 'Out for delivery' }, farmOperator);
+  const manualDelivery = await service.updateManualStatus(
+    1, { status: 'DELIVERED', reason: 'Delivery confirmed manually' }, farmOperator,
+  );
+
+  const customer = { user_id: 7, role_id: 3 };
+  const listed = await service.listShipmentsForOrder(13, customer);
+  const listedShipment = listed.shipments[0];
+  assert.equal(listedShipment.adminConfirmation.eligible, true);
+  assert.equal(listedShipment.adminConfirmation.reason, 'MANUALLY_DELIVERED');
+  assert.equal(manualDelivery.manualTracking.ghnOrderCode, 'GHN1');
+  assert.equal(manualDelivery.manualTracking.ghnRawStatus, 'delivered');
+  assert.equal(listedShipment.events.at(-1).eventType, 'MANUAL_STATUS_UPDATE');
+  assert.equal(listedShipment.events.at(-1).ghnOrderCode, 'GHN1');
+  assert.equal(listedShipment.events.at(-1).ghnRawStatus, 'delivered');
+  assert.equal(
+    new Date(listedShipment.events.at(-1).occurredAt).getTime(),
+    new Date(listedShipment.ghn_delivery_reported_at).getTime(),
+  );
+
+  const confirmed = await service.confirmReceived(1, customer);
+  assert.equal(confirmed.status, 'DELIVERED');
+  assert.equal(confirmed.delivery_result, 'SUCCESSFUL');
+  assert.equal((await shipment()).confirmed_by, 7);
 });
 
 test('preserves the approved quote and unverified payment during fee, payer and weight updates', async (t) => {

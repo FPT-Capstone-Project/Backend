@@ -4,6 +4,11 @@ const { isDeepStrictEqual } = require('node:util');
 const { addressFields, resolveFarmPickup } = require('../services/deliveryAddress.service');
 
 const manualTrackingStatuses = ['PICKED_UP', 'DELIVERING', 'DELIVERED'];
+const manualGhnRawStatuses = {
+  PICKED_UP: 'picked',
+  DELIVERING: 'delivering',
+  DELIVERED: 'delivered',
+};
 const manualTrackingLabels = {
   PICKED_UP: 'Đã bàn giao cho đơn vị vận chuyển',
   DELIVERING: 'Đơn hàng đang được giao',
@@ -88,6 +93,27 @@ const ghnFeeColumns = `CASE WHEN sh.approval_status = 'APPROVED' AND sh.approval
     sh.shipping_details #>> '{ghn_create,actual_shipping_fee}'
   ) END AS ghn_actual_fee`;
 
+const manualDeliveryEvidence = `EXISTS (
+  SELECT 1 FROM shipment_events e
+  WHERE e.shipment_id = sh.shipment_id
+    AND e.occurred_at = sh.ghn_delivery_reported_at
+    AND e.event_type = 'MANUAL_STATUS_UPDATE'
+    AND e.ghn_raw_status IN ('delivered', 'DELIVERED')
+    AND e.revision = sh.revision
+    AND (e.ghn_order_code = sh.ghn_order_code OR e.ghn_order_code IS NULL)
+    AND e.payload->>'outcome' = 'applied'
+)`;
+
+const ghnDeliveryEvidence = `(${manualDeliveryEvidence} OR EXISTS (
+  SELECT 1 FROM shipment_events e
+  WHERE e.shipment_id = sh.shipment_id
+    AND e.ghn_order_code = sh.ghn_order_code
+    AND e.occurred_at = sh.ghn_delivery_reported_at
+    AND e.event_type IN ('GHN_WEBHOOK_CREATE', 'GHN_WEBHOOK_SWITCH_STATUS', 'GHN_ORDER_LINKED', 'GHN_ORDER_INFO_SYNC')
+    AND e.ghn_raw_status = 'delivered'
+    AND e.payload->>'outcome' = 'applied'
+))`;
+
 async function findAllForAdmin() {
   const result = await pool.query(
     `SELECT sh.shipment_id, sh.order_id,
@@ -103,15 +129,21 @@ async function findAllForAdmin() {
             jsonb_build_object('eligible', sh.status IN ('PENDING', 'SHIPPED', 'IN_TRANSIT')
               AND sh.confirmed_at IS NULL AND sh.ghn_order_code IS NOT NULL
               AND sh.ghn_order_state = 'CREATED'
-              AND sh.ghn_raw_status = 'delivered' AND sh.ghn_delivery_reported_at IS NOT NULL
+              AND sh.ghn_raw_status IN ('delivered', 'DELIVERED') AND sh.ghn_delivery_reported_at IS NOT NULL
+              AND ${ghnDeliveryEvidence}
               AND EXISTS (SELECT 1 FROM harvest_requests hr JOIN harvests h USING (harvest_request_id)
-                WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED'),
+                WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.status <> 'CANCELLED'
+                  AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED'),
               'reason', CASE WHEN sh.confirmed_at IS NOT NULL THEN 'ALREADY_CONFIRMED'
                 WHEN sh.status IN ('CANCELLED', 'RETURNED') THEN 'SHIPMENT_CLOSED'
                 WHEN sh.ghn_order_code IS NULL OR sh.ghn_order_state <> 'CREATED' THEN 'GHN_ORDER_UNVERIFIED'
-                WHEN sh.ghn_raw_status <> 'delivered' OR sh.ghn_raw_status IS NULL THEN 'GHN_NOT_DELIVERED'
-                WHEN sh.ghn_delivery_reported_at IS NULL THEN 'GHN_DELIVERY_UNVERIFIED'
-                ELSE 'GHN_DELIVERED' END,
+                WHEN sh.ghn_raw_status NOT IN ('delivered', 'DELIVERED') OR sh.ghn_raw_status IS NULL THEN 'GHN_NOT_DELIVERED'
+                WHEN sh.ghn_delivery_reported_at IS NULL OR NOT (${ghnDeliveryEvidence}) THEN 'GHN_DELIVERY_UNVERIFIED'
+                WHEN NOT EXISTS (SELECT 1 FROM harvest_requests hr JOIN harvests h USING (harvest_request_id)
+                  WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.status <> 'CANCELLED'
+                    AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED') THEN 'HARVEST_NOT_ELIGIBLE'
+                ELSE CASE WHEN ${manualDeliveryEvidence} THEN 'MANUALLY_DELIVERED'
+                  ELSE 'GHN_DELIVERED' END END,
               'ghnOrderCode', sh.ghn_order_code, 'ghnDeliveryReportedAt', sh.ghn_delivery_reported_at) AS "adminConfirmation"
      FROM shipments sh
      INNER JOIN orders o ON o.order_id = sh.order_id
@@ -131,15 +163,21 @@ const orderShipmentColumns = `shipment_id, order_id, address, recipient_name, re
             jsonb_build_object('eligible', status IN ('PENDING', 'SHIPPED', 'IN_TRANSIT')
               AND confirmed_at IS NULL AND ghn_order_code IS NOT NULL
               AND ghn_order_state = 'CREATED'
-              AND ghn_raw_status = 'delivered' AND ghn_delivery_reported_at IS NOT NULL
+              AND ghn_raw_status IN ('delivered', 'DELIVERED') AND ghn_delivery_reported_at IS NOT NULL
+              AND ${ghnDeliveryEvidence}
               AND EXISTS (SELECT 1 FROM harvest_requests hr JOIN harvests h USING (harvest_request_id)
-                WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED'),
+                WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.status <> 'CANCELLED'
+                  AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED'),
               'reason', CASE WHEN confirmed_at IS NOT NULL THEN 'ALREADY_CONFIRMED'
                 WHEN status IN ('CANCELLED', 'RETURNED') THEN 'SHIPMENT_CLOSED'
                 WHEN ghn_order_code IS NULL OR ghn_order_state <> 'CREATED' THEN 'GHN_ORDER_UNVERIFIED'
-                WHEN ghn_raw_status <> 'delivered' OR ghn_raw_status IS NULL THEN 'GHN_NOT_DELIVERED'
-                WHEN ghn_delivery_reported_at IS NULL THEN 'GHN_DELIVERY_UNVERIFIED'
-                ELSE 'GHN_DELIVERED' END,
+                WHEN ghn_raw_status NOT IN ('delivered', 'DELIVERED') OR ghn_raw_status IS NULL THEN 'GHN_NOT_DELIVERED'
+                WHEN ghn_delivery_reported_at IS NULL OR NOT (${ghnDeliveryEvidence}) THEN 'GHN_DELIVERY_UNVERIFIED'
+                WHEN NOT EXISTS (SELECT 1 FROM harvest_requests hr JOIN harvests h USING (harvest_request_id)
+                  WHERE hr.harvest_request_id = sh.harvest_request_id AND hr.status <> 'CANCELLED'
+                    AND hr.harvest_method = 'DELIVERY' AND h.status = 'COMPLETED') THEN 'HARVEST_NOT_ELIGIBLE'
+                ELSE CASE WHEN ${manualDeliveryEvidence} THEN 'MANUALLY_DELIVERED'
+                  ELSE 'GHN_DELIVERED' END END,
               'ghnOrderCode', ghn_order_code, 'ghnDeliveryReportedAt', ghn_delivery_reported_at) AS "adminConfirmation"`;
 
 function addTrackingDetails(shipment) {
@@ -187,7 +225,8 @@ async function findAllForOrder(orderId, actor) {
        SELECT jsonb_agg(jsonb_build_object(
          'eventId', e.event_id::text, 'eventType', e.event_type,
          'previousStatus', e.payload->>'previous_status', 'newStatus', e.payload->>'new_status',
-         'ghnRawStatus', e.ghn_raw_status, 'occurredAt', COALESCE(e.occurred_at, e.received_at),
+         'ghnOrderCode', e.ghn_order_code, 'ghnRawStatus', e.ghn_raw_status,
+         'occurredAt', COALESCE(e.occurred_at, e.received_at),
          'receivedAt', e.received_at, 'source', CASE
            WHEN left(e.event_type, 12) = 'GHN_WEBHOOK_' THEN 'WEBHOOK'
            WHEN e.event_type = 'GHN_ORDER_INFO_SYNC' THEN 'ORDER_INFO'
@@ -372,7 +411,8 @@ async function notifyShipmentStatus(client, shipment, actor, label) {
 function updateManualStatus(shipmentId, status, reason, actor) {
   return withGhnTransaction(async (client) => {
     const { rows: [shipment] } = await client.query(
-      `SELECT shipment_id, order_id, status, revision, confirmed_at, ghn_order_state
+      `SELECT shipment_id, order_id, status, revision, confirmed_at, ghn_order_state,
+              ghn_order_code, ghn_create_reference
        FROM shipments WHERE shipment_id = $1 FOR UPDATE`, [shipmentId],
     );
     if (!shipment) throw new AppError('Shipment not found', 404);
@@ -381,34 +421,69 @@ function updateManualStatus(shipmentId, status, reason, actor) {
     }
 
     const trackingColumns = `event_id::text AS "eventId", actor_user_id AS "actorUserId",
-      occurred_at AS "updatedAt", payload->>'new_status' AS status, payload->>'reason' AS reason,
+      ghn_order_code AS "ghnOrderCode", ghn_raw_status AS "ghnRawStatus",
+      occurred_at AS "updatedAt", occurred_at AS "occurredAt",
+      payload->>'new_status' AS status, payload->>'reason' AS reason,
       payload->'actor_role_id' AS "actorRoleId"`;
     const { rows: [last] } = await client.query(
       `SELECT ${trackingColumns} FROM shipment_events
        WHERE shipment_id = $1 AND event_type = 'MANUAL_STATUS_UPDATE'
        ORDER BY event_id DESC LIMIT 1`, [shipmentId],
     );
-    if (last?.status === status) return { shipmentId, changed: false, manualTracking: last };
+    if (last?.status === status) {
+      const eventKey = `shipment:manual-status:${shipmentId}:${status}`;
+      const updated = await applyManualShipmentStatus(client, shipment, status, eventKey);
+      if (updated) await notifyShipmentStatus(client, updated, actor, manualTrackingLabels[status]);
+      return { shipmentId, changed: false, manualTracking: last };
+    }
     if (shipment.confirmed_at || shipment.status === 'DELIVERED') throw new AppError('Shipment is already closed', 409);
     const previousStep = manualTrackingStatuses.indexOf(last?.status);
     if (manualTrackingStatuses[previousStep + 1] !== status) {
       throw new AppError('Invalid manual shipment status transition', 409, 'MANUAL_STATUS_TRANSITION');
     }
 
+    const eventKey = `shipment:manual-status:${shipmentId}:${status}`;
     const { rows: [manualTracking] } = await client.query(
       `INSERT INTO shipment_events (shipment_id, revision, actor_user_id, event_type, event_key,
-         occurred_at, received_at, processed_at, payload)
-       VALUES ($1, $2, $3, 'MANUAL_STATUS_UPDATE', $4,
-         statement_timestamp(), statement_timestamp(), statement_timestamp(), $5::jsonb)
+          ghn_order_code, ghn_create_reference, ghn_raw_status, occurred_at, received_at, processed_at, payload)
+       VALUES ($1, $2, $3, 'MANUAL_STATUS_UPDATE', $4, $5, $6, $7,
+          statement_timestamp(), statement_timestamp(), statement_timestamp(), $8::jsonb)
        RETURNING ${trackingColumns}`,
-      [shipmentId, shipment.revision, actor.user_id, `shipment:manual-status:${shipmentId}:${status}`, {
-        source: 'MANUAL', previous_status: last?.status ?? null, new_status: status, reason,
-        actor_role_id: Number(actor.role_id), outcome: 'applied',
-      }],
+      [shipmentId, shipment.revision, actor.user_id, eventKey,
+         shipment.ghn_order_code, shipment.ghn_create_reference, manualGhnRawStatuses[status], {
+           source: 'MANUAL', previous_status: last?.status ?? null, new_status: status, reason,
+           actor_role_id: Number(actor.role_id), outcome: 'applied',
+         }],
     );
-    await notifyShipmentStatus(client, shipment, actor, manualTrackingLabels[status]);
+    const updated = await applyManualShipmentStatus(client, shipment, status, eventKey);
+    await notifyShipmentStatus(client, updated || shipment, actor, manualTrackingLabels[status]);
     return { shipmentId, changed: true, manualTracking };
   });
+}
+
+async function applyManualShipmentStatus(client, shipment, trackingStatus, eventKey) {
+  const nextStatus = { PICKED_UP: 'SHIPPED', DELIVERING: 'IN_TRANSIT' }[trackingStatus];
+  const statusRank = { PENDING: 0, SHIPPED: 1, IN_TRANSIT: 2 };
+  const status = nextStatus && statusRank[nextStatus] > (statusRank[shipment.status] ?? -1)
+    ? nextStatus
+    : shipment.status;
+
+  const { rows: [updated] } = await client.query(
+    `UPDATE shipments
+     SET status = $2, ghn_raw_status = $3,
+         ghn_status_at = (SELECT occurred_at FROM shipment_events WHERE event_key = $6),
+         shipped_at = CASE WHEN $4::boolean
+           THEN COALESCE(shipped_at, (SELECT occurred_at FROM shipment_events WHERE event_key = $6))
+           ELSE shipped_at END,
+         ghn_delivery_reported_at = CASE WHEN $5::boolean
+           THEN (SELECT occurred_at FROM shipment_events WHERE event_key = $6)
+           ELSE ghn_delivery_reported_at END
+     WHERE shipment_id = $1
+     RETURNING shipment_id, order_id, status`,
+    [shipment.shipment_id, status, manualGhnRawStatuses[trackingStatus], status !== shipment.status,
+      trackingStatus === 'DELIVERED', eventKey],
+  );
+  return status !== shipment.status ? updated : null;
 }
 
 async function updateStatus(shipmentId, status, actor) {
@@ -478,7 +553,7 @@ async function confirmReceived(shipmentId, actor, deliveryVerified, verification
   try {
     await client.query('BEGIN');
     const current = await client.query(
-      `SELECT sh.*, hr.harvest_method, h.status AS harvest_status
+      `SELECT sh.*, hr.harvest_method, hr.status AS harvest_request_status, h.status AS harvest_status
        FROM shipments sh
        JOIN orders o ON o.order_id = sh.order_id
        LEFT JOIN cultivation_sessions s ON s.order_id = sh.order_id
@@ -494,25 +569,24 @@ async function confirmReceived(shipmentId, actor, deliveryVerified, verification
     if (shipment.confirmed_at || ['CANCELLED', 'RETURNED', 'DELIVERED'].includes(shipment.status)) {
       throw new AppError('Shipment receipt has already been confirmed or shipment is closed', 409);
     }
-    if (shipment.harvest_method !== 'DELIVERY' || shipment.harvest_status !== 'COMPLETED') {
+    if (shipment.harvest_method !== 'DELIVERY' || shipment.harvest_request_status === 'CANCELLED'
+      || shipment.harvest_status !== 'COMPLETED') {
       throw new AppError('Shipment must be linked to a completed delivery harvest', 409);
     }
     if (shipment.ghn_order_code) {
       const eligible = ['PENDING', 'SHIPPED', 'IN_TRANSIT'].includes(shipment.status)
-        && shipment.ghn_raw_status === 'delivered' && shipment.ghn_delivery_reported_at;
+        && shipment.ghn_order_state === 'CREATED'
+        && ['delivered', 'DELIVERED'].includes(shipment.ghn_raw_status)
+        && shipment.ghn_delivery_reported_at;
       const evidence = eligible && await client.query(
-        `SELECT 1 FROM shipment_events e JOIN shipments sh USING (shipment_id)
-         WHERE sh.shipment_id = $1 AND e.ghn_order_code = sh.ghn_order_code
-           AND e.occurred_at = sh.ghn_delivery_reported_at
-           AND e.event_type IN ('GHN_WEBHOOK_CREATE', 'GHN_WEBHOOK_SWITCH_STATUS', 'GHN_ORDER_LINKED', 'GHN_ORDER_INFO_SYNC')
-           AND e.ghn_raw_status = 'delivered' AND e.payload->>'outcome' = 'applied'`,
+        `SELECT 1 FROM shipments sh WHERE sh.shipment_id = $1 AND ${ghnDeliveryEvidence}`,
         [shipmentId],
       );
       if (!evidence || !evidence.rows.length) throw new AppError('GHN delivery must be reported before confirming receipt', 409);
-    } else if (shipment.status !== 'SHIPPED' || hasOpenGhnOrder(shipment)) {
+    } else if (!['SHIPPED', 'IN_TRANSIT'].includes(shipment.status) || hasOpenGhnOrder(shipment)) {
       throw new AppError('Only shipped harvest shipments can be confirmed', 409);
     }
-    if (roleId === 1 && (!shipment.ghn_order_code || shipment.ghn_raw_status !== 'delivered'
+    if (roleId === 1 && (!shipment.ghn_order_code || !['delivered', 'DELIVERED'].includes(shipment.ghn_raw_status)
       || !shipment.ghn_delivery_reported_at)) {
       throw new AppError('Admin confirmation requires the current linked GHN order to be delivered', 409);
     }

@@ -283,6 +283,86 @@ test('manual shipment service validates input and delegates with the authenticat
   assert.deepEqual(update.mock.calls[0].arguments, [5, 'PICKED_UP', 'Đã bàn giao', actor]);
 });
 
+test('manual pickup and transit update shipment status without marking delivery complete', async () => {
+  const db = await setupDatabase();
+  try {
+    const service = loadShipmentService(db);
+    const actor = { user_id: 7, role_id: 2 };
+
+    await service.updateManualStatus(5, { status: 'PICKED_UP', reason: 'Handed to carrier' }, actor);
+    let shipment = (await db.query('SELECT * FROM shipments WHERE shipment_id = 5')).rows[0];
+    assert.equal(shipment.status, 'SHIPPED');
+    assert.equal(shipment.ghn_raw_status, 'picked');
+    assert.equal(shipment.ghn_delivery_reported_at, null);
+    assert.ok(shipment.shipped_at);
+
+    await service.updateManualStatus(5, { status: 'DELIVERING', reason: 'Carrier is delivering' }, actor);
+    shipment = (await db.query('SELECT * FROM shipments WHERE shipment_id = 5')).rows[0];
+    assert.equal(shipment.status, 'IN_TRANSIT');
+    assert.equal(shipment.ghn_raw_status, 'delivering');
+    assert.equal(shipment.ghn_delivery_reported_at, null);
+
+    await service.updateManualStatus(5, { status: 'DELIVERED', reason: 'Carrier reported delivery' }, actor);
+    shipment = (await db.query('SELECT * FROM shipments WHERE shipment_id = 5')).rows[0];
+    assert.equal(shipment.status, 'IN_TRANSIT');
+    assert.equal(shipment.ghn_raw_status, 'delivered');
+    assert.ok(shipment.ghn_delivery_reported_at);
+    assert.equal(shipment.delivered_at, null);
+    const manualEvents = await db.query(
+      `SELECT ghn_raw_status, payload->>'new_status' AS new_status
+       FROM shipment_events WHERE shipment_id = 5 AND event_type = 'MANUAL_STATUS_UPDATE'
+       ORDER BY event_id`,
+    );
+    assert.deepEqual(manualEvents.rows, [
+      { ghn_raw_status: 'picked', new_status: 'PICKED_UP' },
+      { ghn_raw_status: 'delivering', new_status: 'DELIVERING' },
+      { ghn_raw_status: 'delivered', new_status: 'DELIVERED' },
+    ]);
+    const deliveredEvent = await db.query(
+      `SELECT occurred_at FROM shipment_events
+       WHERE shipment_id = 5 AND event_type = 'MANUAL_STATUS_UPDATE'
+         AND ghn_raw_status = 'delivered'`,
+    );
+    assert.equal(
+      new Date(shipment.ghn_delivery_reported_at).getTime(),
+      new Date(deliveredEvent.rows[0].occurred_at).getTime(),
+    );
+    assert.equal(
+      new Date(shipment.ghn_status_at).getTime(),
+      new Date(deliveredEvent.rows[0].occurred_at).getTime(),
+    );
+    const timestampMatches = await db.query(
+      `SELECT e.occurred_at = s.ghn_status_at AS status_matches,
+              e.occurred_at = s.ghn_delivery_reported_at AS delivery_matches
+       FROM shipments s JOIN shipment_events e USING (shipment_id)
+       WHERE s.shipment_id = 5 AND e.event_type = 'MANUAL_STATUS_UPDATE'
+         AND e.ghn_raw_status = 'delivered'`,
+    );
+    assert.deepEqual(timestampMatches.rows[0], { status_matches: true, delivery_matches: true });
+  } finally {
+    await db.close();
+  }
+});
+
+test('manual pickup and transit update shipment status when a GHN order is linked', async () => {
+  const db = await setupDatabase();
+  try {
+    const service = loadShipmentService(db);
+    const actor = { user_id: 7, role_id: 2 };
+    await db.query(
+      "UPDATE shipments SET ghn_order_code = 'GHN-TRACK', ghn_order_state = 'CREATED' WHERE shipment_id = 5",
+    );
+
+    await service.updateManualStatus(5, { status: 'PICKED_UP', reason: 'Handed to carrier' }, actor);
+    assert.equal((await db.query('SELECT status FROM shipments WHERE shipment_id = 5')).rows[0].status, 'SHIPPED');
+
+    await service.updateManualStatus(5, { status: 'DELIVERING', reason: 'Carrier is delivering' }, actor);
+    assert.equal((await db.query('SELECT status FROM shipments WHERE shipment_id = 5')).rows[0].status, 'IN_TRANSIT');
+  } finally {
+    await db.close();
+  }
+});
+
 test('shipment routes restrict listing and status changes to staff roles', async () => {
   const userModelPath = require.resolve('../src/models/user.model');
   const authServicePath = require.resolve('../src/services/auth.service');

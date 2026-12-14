@@ -165,7 +165,7 @@ router.patch('/:id/status', adminOrFarmOperator, shipmentController.updateStatus
  *   patch:
  *     tags: [Shipments]
  *     summary: Record manual tracking for a shipment
- *     description: Admin and Farm Operators record pickup, delivery in progress, and delivery in sequence. Receipt confirmation is separate.
+ *     description: Admin and Farm Operators record pickup, delivery in progress, and delivery in sequence. PICKED_UP advances shipment status to SHIPPED and DELIVERING advances it to IN_TRANSIT, including shipments with a linked GHN order. DELIVERED remains tracking only; receipt confirmation updates the shipment to DELIVERED.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - in: path

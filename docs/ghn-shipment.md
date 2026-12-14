@@ -90,7 +90,18 @@ Create Order trả HTTP 200 khi có liên kết xác thực.
 
 Webhook `POST /api/webhooks/ghn` tiếp tục xử lý `create`, `switch_status`, `update_fee`, `update_payment_type` và `update_weight`. Khi callback đến trước phản hồi Create Order, Backend đối chiếu mã đơn, Shop và tham chiếu với Order Info trước khi liên kết. Hủy đơn GHN trước khi lấy hàng qua quy trình GHN hiện có và chờ xác minh trạng thái hủy trước khi đặt lại. [Webhook GHN](https://developer.ghn.dev/en/docs/webhook/callback-order-status), [Cancel Order](https://developer.ghn.vn/en/docs/order/cancel)
 
-Lưu kiện giữ Shipment PENDING. GHN `picked` chuyển Shipment sang SHIPPED, `delivering` chuyển sang IN_TRANSIT, và `delivered` ghi nhận báo cáo của hãng vận chuyển. `PATCH /api/shipments/:id/confirm-received` yêu cầu bằng chứng giao của mã GHN hiện tại. Customer chỉ xác nhận Shipment của mình. Farm Operator gửi `{"deliveryVerified":true}` sau khi xác minh. Admin có thể xác nhận ngay khi GHN báo `delivered`, kèm `verificationNote`. GHN thu phí theo cơ chế người nhận trả cho shipper và trạng thái thanh toán vẫn chờ bằng chứng thu phí.
+Farm Operator và Customer đọc cùng `shipments.status`; chỉ khác nhãn hiển thị:
+
+| `shipments.status` | Farm Operator | Customer · mục Vận đơn |
+| --- | --- | --- |
+| `PENDING` | Chờ giao hàng | Chờ giao hàng |
+| `SHIPPED` | Đã bàn giao vận chuyển | Đã bàn giao cho đơn vị vận chuyển |
+| `IN_TRANSIT` | Đã bàn giao vận chuyển | Đang giao hàng |
+| `DELIVERED` | Đã hoàn tất giao hàng | Đã giao hàng thành công |
+
+Tạo hoặc duyệt báo giá GHN không đổi `PENDING`. GHN `picked` chuyển Shipment sang `SHIPPED`; `transporting` hoặc `delivering` chuyển sang `IN_TRANSIT`. Manual `PICKED_UP` và `DELIVERING` cũng cập nhật `shipments.status` tương ứng, kể cả khi đã có mã GHN. Event vẫn giữ `event_type = MANUAL_STATUS_UPDATE` để phân biệt nguồn, nhưng lưu `ghn_order_code`, `ghn_create_reference`, raw status theo format GHN (`picked`, `delivering`, `delivered`) và các mốc `occurred_at`/`processed_at`. `shipments.ghn_raw_status` và `ghn_status_at` được đồng bộ với event; manual `DELIVERED` đặt `ghn_delivery_reported_at` bằng đúng `occurred_at` của event. Backend dùng event manual đã áp dụng này như bằng chứng giao để bật xác nhận cho khách. `shipments.status` chỉ chuyển sang `DELIVERED` sau khi `PATCH /api/shipments/:id/confirm-received` thành công. Vì vậy có thể hiển thị trạng thái nội bộ theo `shipments.status` đồng thời hiển thị riêng mốc giao hàng.
+
+FE chỉ hiện nút “Xác nhận đã nhận nấm” khi `adminConfirmation.eligible` là `true`. Backend tính cờ này từ shipment chưa xác nhận và còn mở, GHN order ở `CREATED`, harvest request còn hiệu lực với harvest DELIVERY đã COMPLETED, và có bằng chứng giao cho đúng shipment/order. Bằng chứng có thể là event GHN `delivered` đã xử lý hoặc event manual `MANUAL_STATUS_UPDATE` với raw status chuẩn hóa `delivered` trên cùng revision; manual delivery cũng ghi `ghn_delivery_reported_at`. Vì vậy Farm Operator/Admin có thể ghi nhận giao thủ công để nút xác nhận hiện cho Customer. Raw status `picked`, `transporting` hoặc `delivering` chưa đủ điều kiện. Khi Customer xác nhận thành công, `shipments.status` thành `DELIVERED`, `confirmed_at` được ghi và `eligible` trở thành `false`. Customer chỉ xác nhận Shipment của mình. Farm Operator gửi `{"deliveryVerified":true}` sau khi xác minh. Admin có thể xác nhận ngay sau khi có bằng chứng giao hợp lệ, kèm `verificationNote`. GHN thu phí theo cơ chế người nhận trả cho shipper và trạng thái thanh toán vẫn chờ bằng chứng thu phí.
 
 ## Azure Staging
 
