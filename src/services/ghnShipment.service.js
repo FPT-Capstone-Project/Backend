@@ -1,6 +1,7 @@
 const AppError = require('../utils/app-error');
 const ghn = require('./ghnClient.service');
 const model = require('../models/ghnShipment.model');
+const { getGhnSyncLink, applyGhnOrderInfo } = require('../models/shipment.model');
 const { resolveFarmPickup } = require('./deliveryAddress.service');
 const { parseTime, statuses, assessStatus } = require('./ghnWebhook.service');
 
@@ -155,4 +156,29 @@ async function createOrder(id, body, actor) {
   return { status: 200, data: resultFor(id, linked) };
 }
 
-module.exports = { quoteShipment, approveQuote, createOrder, parcelDimensions };
+async function syncStatus(id, body, actor) {
+  if (![1, 2].includes(Number(actor?.role_id))) throw new AppError('Admin or Farm Operator role required', 403);
+  assertFields(body ?? {}, []);
+  const link = await getGhnSyncLink(id);
+  if (!ghn.validOrderCode(link.ghn_order_code)) {
+    throw new AppError('Shipment has an invalid GHN order code', 409, 'GHN_NOT_LINKED');
+  }
+  const config = ghn.getConfig();
+  if (link.scope && link.scope !== config.scope) {
+    throw new AppError('Shipment belongs to a different GHN environment or shop', 403, 'GHN_SCOPE');
+  }
+
+  const order = await ghn.orderInfo(config, { code: link.ghn_order_code, reference: link.ghn_create_reference });
+  if (!order) throw new AppError('Linked GHN order was not found', 404, 'GHN_ORDER_NOT_FOUND');
+  const occurredAt = parseTime(order.updated_date);
+  if (!occurredAt || typeof order.status !== 'string' || !order.status) {
+    throw new AppError('GHN returned invalid order status information', 503, 'GHN_ORDER_INFO');
+  }
+  if (!statuses.has(order.status)) {
+    throw new AppError('GHN returned an unsupported order status', 503, 'GHN_UNMAPPED_STATUS');
+  }
+  return applyGhnOrderInfo(id, link, { orderCode: order.order_code, status: order.status, occurredAt }, actor,
+    (shipment, event) => assessStatus(shipment, event, () => order));
+}
+
+module.exports = { quoteShipment, approveQuote, createOrder, syncStatus, parcelDimensions };

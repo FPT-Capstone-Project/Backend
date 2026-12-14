@@ -58,7 +58,7 @@ router.get('/admin', adminOrFarmOperator, shipmentController.adminList);
  * /api/shipments/orders/{orderId}:
  *   get:
  *     tags: [Shipments]
- *     summary: Get shipment status for one order
+ *     summary: Get shipments and chronological tracking history for one order
  *     description: Customers may view shipments for their own order. Admins and Farm Operators may view any order. An order without shipments returns an empty data array.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
@@ -158,6 +158,56 @@ router.patch('/:id/details', adminOrFarmOperator, shipmentController.updateDetai
  *       409: { description: Status transition is unavailable for this cultivation shipment }
  */
 router.patch('/:id/status', adminOrFarmOperator, shipmentController.updateStatus);
+
+/**
+ * @openapi
+ * /api/shipments/{id}/manual-status:
+ *   patch:
+ *     tags: [Shipments]
+ *     summary: Record manual tracking for a shipment
+ *     description: Admin and Farm Operators record pickup, delivery in progress, and delivery in sequence. Receipt confirmation is separate.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer, minimum: 1 }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             additionalProperties: false
+ *             required: [status, reason]
+ *             properties:
+ *               status: { type: string, enum: [PICKED_UP, DELIVERING, DELIVERED] }
+ *               reason: { type: string, minLength: 1, maxLength: 1000 }
+ *           examples:
+ *             PICKED_UP:
+ *               summary: Đã bàn giao cho đơn vị vận chuyển
+ *               value:
+ *                 status: PICKED_UP
+ *                 reason: Đã bàn giao kiện hàng cho nhân viên GHN.
+ *             DELIVERING:
+ *               summary: Đang giao hàng
+ *               value:
+ *                 status: DELIVERING
+ *                 reason: Đã xác minh đơn hàng đang được vận chuyển.
+ *             DELIVERED:
+ *               summary: Đã giao hàng thành công
+ *               value:
+ *                 status: DELIVERED
+ *                 reason: Đã xác minh đơn hàng được giao thành công.
+ *     responses:
+ *       200: { description: Current manual tracking and whether it changed }
+ *       400: { description: Invalid shipment ID or request body }
+ *       401: { description: Missing or invalid JWT token }
+ *       403: { description: Admin or Farm Operator role required }
+ *       404: { description: Shipment not found }
+ *       409: { description: Shipment closed or manual transition invalid }
+ */
+router.patch('/:id/manual-status', adminOrFarmOperator, shipmentController.updateManualStatus);
 
 /**
  * @openapi
@@ -304,7 +354,32 @@ router.post('/:id/ghn/approve', authenticate, authorizeRoles(2), shipmentControl
  *       503: { description: GHN configuration or service unavailable }
  */
 router.post('/:id/ghn/create', adminOrFarmOperator, shipmentController.createGhn);
-router.use('/:id/ghn', (error, req, res, next) => {
+
+/**
+ * @openapi
+ * /api/shipments/{shipmentId}/sync-ghn-status:
+ *   post:
+ *     tags: [Shipments]
+ *     summary: Synchronize the linked GHN order status
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: path
+ *         name: shipmentId
+ *         required: true
+ *         schema: { type: integer, minimum: 1 }
+ *     responses:
+ *       200: { description: Current shipment and synchronization outcome }
+ *       400: { description: Invalid shipment ID or unexpected request fields }
+ *       401: { description: Missing or invalid JWT token }
+ *       403: { description: Admin or Farm Operator role and matching GHN shop scope required }
+ *       404: { description: Shipment or linked GHN order unavailable }
+ *       409: { description: Missing GHN linkage or shipment changed during synchronization }
+ *       422: { description: GHN rejected the request }
+ *       500: { description: Database processing failed }
+ *       503: { description: GHN unavailable or returned invalid status information }
+ */
+router.post('/:shipmentId/sync-ghn-status', adminOrFarmOperator, shipmentController.syncGhnStatus);
+router.use(['/:id/ghn', '/:shipmentId/sync-ghn-status'], (error, req, res, next) => {
   const safe = error instanceof AppError;
   if (safe && error.statusCode < 500) return next(error);
   console.error('GHN shipment request failed', { cause: safe ? error.code : 'GHN_PROCESSING' });

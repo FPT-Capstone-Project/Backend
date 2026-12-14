@@ -150,6 +150,22 @@ async function updateShipmentStatus(shipmentId, status, deliveredAt, actor) {
   return shipmentModel.updateStatus(parseId(shipmentId, 'shipmentId'), parsedStatus, actor);
 }
 
+function updateManualStatus(shipmentId, body, actor) {
+  if (![1, 2].includes(Number(actor?.role_id))) throw new AppError('Admin or Farm Operator role required', 403);
+  const id = parseId(shipmentId, 'shipmentId');
+  if (!body || typeof body !== 'object' || Array.isArray(body)
+    || Object.keys(body).some((field) => !['status', 'reason'].includes(field))) {
+    throw new AppError('Only status and reason are accepted', 400);
+  }
+  const { status } = body;
+  if (!shipmentModel.manualTrackingStatuses.includes(status)) {
+    throw new AppError('status must be one of: PICKED_UP, DELIVERING, DELIVERED', 400);
+  }
+  const reason = parseRequiredText(body.reason, 'reason', 1000);
+  if (reason.includes('\0') || !reason.isWellFormed()) throw new AppError('reason contains invalid characters', 400);
+  return shipmentModel.updateManualStatus(id, status, reason, actor);
+}
+
 async function confirmReceived(shipmentId, actor, deliveryVerified, verificationNote) {
   return shipmentModel.confirmReceived(parseId(shipmentId, 'shipmentId'), actor, deliveryVerified, verificationNote);
 }
@@ -165,10 +181,12 @@ module.exports = {
   quoteGhnShipment: (id, body) => ghnShipment.quoteShipment(parseId(id, 'shipmentId'), body),
   approveGhnQuote: (id, body, actor) => ghnShipment.approveQuote(parseId(id, 'shipmentId'), body, actor),
   createGhnOrder: (id, body, actor) => ghnShipment.createOrder(parseId(id, 'shipmentId'), body, actor),
+  syncGhnStatus: (id, body, actor) => ghnShipment.syncStatus(parseId(id, 'shipmentId'), body, actor),
   createShipment,
   listShipments,
   listShipmentsForOrder,
   updateShipmentStatus,
+  updateManualStatus,
   updateShipmentDetails,
   confirmReceived,
 };

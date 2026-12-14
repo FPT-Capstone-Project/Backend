@@ -73,9 +73,10 @@ async function orderInfo(config, { code, reference }) {
   const result = await request(config, orderPath + (code ? 'detail' : 'detail-by-client-code'), {
     query: code ? { order_code: code } : { client_order_code: reference },
   });
-  if (!code && result.status === 400 && result.json?.code === 400
+  if ((result.status === 400 && result.json?.code === 400
     && typeof result.json.message === 'string'
-    && /(?:^|\s-\s)(?:Đơn hàng không tồn tại|Order not found)[.!]?$/iu.test(result.json.message.trim())) {
+    && /(?:^|\s-\s)(?:Đơn hàng không tồn tại|Order not found)[.!]?$/iu.test(result.json.message.trim()))
+    || (code && result.status === 404 && result.json?.code === 404)) {
     return null;
   }
   if (!result.ok) throw gatewayError(result);
@@ -133,4 +134,4 @@ async function listWards(config, provinceId) {
   return catalogue(config, 'ward/all-by-province-id', provinceId);
 }
 
-module.exports = { getConfig, calculateFee, sendCreate, orderInfo, listProvinces, getProvince, listWards };
+module.exports = { getConfig, calculateFee, sendCreate, orderInfo, validOrderCode, listProvinces, getProvince, listWards };
