@@ -44,7 +44,10 @@ function gatewayError(result) {
   if ([401, 403].includes(result.status)) return new AppError('GHN denied access', 503, 'GHN_AUTH');
   if (result.status === 429) return new AppError('GHN rate limit reached', 503, 'GHN_RATE_LIMITED');
   if (result.status === 400 && result.json?.code === 400) {
-    return new AppError('GHN rejected the shipment details or route', 422, 'GHN_REJECTED');
+    const reason = [result.json.message_display, result.json.message]
+      .find(value => typeof value === 'string' && value.trim());
+    const detail = reason?.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 300);
+    return new AppError(detail ? `GHN từ chối: ${detail}` : 'GHN từ chối thông tin kiện hàng hoặc tuyến giao.', 422, 'GHN_REJECTED');
   }
   return new AppError('GHN returned an unexpected response', 503, 'GHN_UNAVAILABLE');
 }

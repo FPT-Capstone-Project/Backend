@@ -4,6 +4,10 @@ async function list(req, res) {
   res.json({ data: await cameraService.getAllCameras(req.query || {}) });
 }
 
+async function listLocations(req, res) {
+  res.json({ data: await cameraService.listLocations() });
+}
+
 async function getById(req, res) {
   res.json({ data: await cameraService.getCameraById(req.params.cameraId) });
 }
@@ -136,6 +140,7 @@ async function stopLiveSession(req, res) {
 }
 
 module.exports = {
+  listLocations,
   list,
   getById,
   create,

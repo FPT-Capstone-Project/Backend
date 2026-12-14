@@ -31,6 +31,7 @@ const authenticated = [authenticate];
  *         description: Administrator access required
  */
 router.get('/', ...adminOnly, cameraController.list);
+router.get('/locations', ...authenticated, cameraController.listLocations);
 
 /**
  * @openapi
