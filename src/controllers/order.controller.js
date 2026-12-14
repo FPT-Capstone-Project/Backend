@@ -7,6 +7,11 @@ async function create(req, res) {
   res.status(201).json({ message: 'Order created successfully', data: order });
 }
 
+async function cultivationAvailability(req, res) {
+  const availableTrayQuantity = await orderService.getAvailableCultivationTrayQuantity();
+  res.json({ data: { available_tray_quantity: availableTrayQuantity } });
+}
+
 async function list(req, res) {
   const orders = await orderService.getCustomerOrders(req.user.user_id);
   res.json({ data: orders });
@@ -44,4 +49,13 @@ async function customerHarvestHistory(req, res) {
   res.json({ data: history });
 }
 
-module.exports = { create, list, adminList, getById, cancel, harvestHistory, customerHarvestHistory };
+module.exports = {
+  create,
+  cultivationAvailability,
+  list,
+  adminList,
+  getById,
+  cancel,
+  harvestHistory,
+  customerHarvestHistory,
+};

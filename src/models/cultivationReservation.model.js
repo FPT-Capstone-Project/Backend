@@ -1,6 +1,27 @@
 const AppError = require('../utils/app-error');
 const traySpawnConfigModel = require('./traySpawnConfig.model');
 
+const availableTraySource = `
+  FROM cultivation_trays t
+  INNER JOIN cultivation_floors f ON f.floor_id = t.floor_id AND f.room_id = t.room_id
+  INNER JOIN tray_positions p ON p.position_id = t.position_id
+    AND p.floor_id = f.floor_id AND p.room_id = f.room_id AND p.status = 'ACTIVE'
+  WHERE t.status = 'AVAILABLE' AND f.status = 'ACTIVE' AND f.floor_id IN (1, 3)
+    AND NOT EXISTS (SELECT 1 FROM cultivation_session_trays st
+      WHERE st.tray_id = t.tray_id AND st.status = 'ACTIVE')
+`;
+
+const activeHeldReservationsSource = `
+  FROM tray_reservations tr
+  INNER JOIN order_items oi ON oi.order_item_id = tr.order_item_id
+  INNER JOIN orders o ON o.order_id = oi.order_id
+  WHERE tr.status = 'HELD'
+    AND tr.expires_at > CURRENT_TIMESTAMP
+    AND tr.order_item_id <> $1
+    AND o.status = 'PENDING'
+    AND o.payment_status IN ('UNPAID', 'PENDING', 'FAILED')
+`;
+
 function toHoldMinutes(value) {
   const minutes = Number(value);
   const wholeMinutes = Math.floor(minutes);
@@ -39,6 +60,26 @@ function insufficientSpawnError(availableQuantity) {
   return new AppError(message, 409, 'INSUFFICIENT_SPAWN');
 }
 
+async function getAvailableCultivationTrayQuantity(client) {
+  const result = await client.query(
+    `WITH floor_capacity AS (
+       SELECT t.floor_id, COUNT(*)::int AS quantity
+       ${availableTraySource}
+       GROUP BY t.floor_id
+     ),
+     held_capacity AS (
+       SELECT COALESCE(SUM(tr.quantity), 0)::int AS quantity
+       ${activeHeldReservationsSource}
+     )
+     SELECT GREATEST(COALESCE(MAX(floor_capacity.quantity - held_capacity.quantity), 0), 0)::int
+       AS available_quantity
+     FROM floor_capacity
+     CROSS JOIN held_capacity`,
+    [0],
+  );
+  return Number(result.rows[0]?.available_quantity) || 0;
+}
+
 async function lockCultivationCapacity(client, {
   orderItemId,
   mushroomTypeId,
@@ -57,26 +98,13 @@ async function lockCultivationCapacity(client, {
   // Locks every allocatable tray so concurrent holds cannot both count the same capacity.
   const traysResult = await client.query(
     `SELECT t.tray_id, t.floor_id
-     FROM cultivation_trays t
-     INNER JOIN cultivation_floors f ON f.floor_id = t.floor_id AND f.room_id = t.room_id
-     INNER JOIN tray_positions p ON p.position_id = t.position_id
-       AND p.floor_id = f.floor_id AND p.room_id = f.room_id AND p.status = 'ACTIVE'
-     WHERE t.status = 'AVAILABLE' AND f.status = 'ACTIVE' AND f.floor_id IN (1, 3)
-       AND NOT EXISTS (SELECT 1 FROM cultivation_session_trays st
-         WHERE st.tray_id = t.tray_id AND st.status = 'ACTIVE')
+     ${availableTraySource}
      ORDER BY t.tray_id
      FOR UPDATE OF t, p`,
   );
   const heldTraysResult = await client.query(
     `SELECT COALESCE(SUM(tr.quantity), 0)::int AS quantity
-     FROM tray_reservations tr
-     INNER JOIN order_items oi ON oi.order_item_id = tr.order_item_id
-     INNER JOIN orders o ON o.order_id = oi.order_id
-     WHERE tr.status = 'HELD'
-       AND tr.expires_at > CURRENT_TIMESTAMP
-       AND tr.order_item_id <> $1
-       AND o.status = 'PENDING'
-       AND o.payment_status IN ('UNPAID', 'PENDING', 'FAILED')`,
+     ${activeHeldReservationsSource}`,
     [orderItemId],
   );
   const floorCounts = new Map();
@@ -194,6 +222,7 @@ module.exports = {
   requiredSpawnForTrays,
   insufficientTraysError,
   insufficientSpawnError,
+  getAvailableCultivationTrayQuantity,
   lockCultivationCapacity,
   assertCultivationCapacity,
   renewReservation,
