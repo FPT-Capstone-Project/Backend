@@ -11,11 +11,12 @@ Khi Farm ghi nhận sản lượng, Shipment PENDING sao chép snapshot địa c
 | Endpoint | Quyền | Body |
 | --- | --- | --- |
 | `PATCH /api/shipments/:id/details` | Farm Operator, Admin | `{"weight":10000,"length":40,"width":30,"height":25}` |
+| `PATCH /api/shipments/:id/delivery-address` | Farm Operator, Admin, Customer (self shipment) | `{"provinceId":1000001,"wardId":1003580,"addressLine":"01 Đ. Võ Văn Ngân"}` |
 | `POST /api/shipments/:id/ghn/quote` | Farm Operator, Admin | `{}` hoặc `{"requiredNote":"CHOXEMHANGKHONGTHU"}` |
 | `POST /api/shipments/:id/ghn/approve` | Farm Operator | `{"revision":2}` |
 | `POST /api/shipments/:id/ghn/create` | Farm Operator, Admin | `{}` hoặc body rỗng |
 
-Payload Calculate Fee gửi GHN dùng địa chỉ lấy hàng, địa chỉ nhận và kiện đã lưu. Ví dụ:
+Trước Calculate Fee, Backend chạy Create preview bằng cùng payload Create Order (không tạo đơn). Nếu preview từ chối địa chỉ hoặc dữ liệu Create, Backend không gọi Calculate Fee và không lưu quote phí. Payload Calculate Fee gửi GHN dùng địa chỉ lấy hàng, địa chỉ nhận và kiện đã lưu. Ví dụ:
 
 ```json
 {

@@ -129,6 +129,44 @@ router.patch('/:id/details', adminOrFarmOperator, shipmentController.updateDetai
 
 /**
  * @openapi
+ * /api/shipments/{id}/delivery-address:
+ *   patch:
+ *     tags: [Shipments]
+ *     summary: Update a completed delivery shipment address
+ *     description: Updates the harvest request and shipment snapshots together. GHN province/ward names come from the active two-level catalogue. Linked or unresolved GHN orders are rejected.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema: { type: integer, minimum: 1 }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [provinceId, wardId, addressLine]
+ *             properties:
+ *               provinceId: { type: integer, minimum: 1 }
+ *               wardId: { type: integer, minimum: 1 }
+ *               addressLine: { type: string, minLength: 1, maxLength: 850 }
+ *           example:
+ *             provinceId: 1000001
+ *             wardId: 1003580
+ *             addressLine: "01 Đ. Võ Văn Ngân"
+ *     responses:
+ *       200: { description: Address snapshots updated }
+ *       400: { description: Invalid address payload }
+ *       401: { description: Authentication required }
+ *       403: { description: Customer does not own the shipment or role is not allowed }
+ *       409: { description: Shipment is not eligible or has an unresolved/linked GHN order }
+ *       422: { description: Province/ward/address is invalid in the GHN catalogue }
+ */
+router.patch('/:id/delivery-address', authenticate, authorizeRoles(1, 2, 3), shipmentController.updateDeliveryAddress);
+
+/**
+ * @openapi
  * /api/shipments/{id}/status:
  *   patch:
  *     tags: [Shipments]

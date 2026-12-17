@@ -124,6 +124,8 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
       case 'fee':
         await onFee?.();
         return json(200, { total: 23000 });
+      case 'preview':
+        return json(200, { order_code: '', total_fee: 23000 });
       case 'detail-by-client-code': {
         const order = orders.get(url.searchParams.get('client_order_code'));
         return order ? json(200, order) : json(400, null, 'Đơn hàng không tồn tại');
@@ -261,16 +263,20 @@ test('GHN shipment workflow with mocked GHN and native PostgreSQL', { skip: !pos
     assert.equal(body.from_address, 'Cầu Vồng, Phường Long Bình, Hồ Chí Minh');
     assert.equal(body.from_ward_name, 'Phường Long Bình');
     assert.equal(body.from_province_name, 'Hồ Chí Minh');
+    assert.equal(body.from_address_v2, undefined);
+    assert.equal(body.from_ward_id_v2, undefined);
     assert.equal(body.is_new_to_address, true);
     assert.equal(body.to_name, delivery.recipient_name);
     assert.equal(body.to_phone, delivery.recipient_phone);
     assert.equal(body.to_address, delivery.full_address);
     assert.equal(body.to_ward_name, delivery.ward_name);
     assert.equal(body.to_province_name, delivery.province_name);
+    assert.equal(body.to_address_v2, undefined);
+    assert.equal(body.to_ward_id_v2, undefined);
     assert.equal(body.to_district_name, undefined);
     const fee = calls.find((call) => call.path === 'fee').body;
     assert.deepEqual(fee, {
-      ...parcel, is_new_from_address: true, from_ward_id_v2: 1003575, from_address_v2: body.from_address,
+      ...parcel, is_new_from_address: true, from_ward_id_v2: 1003575, from_address_v2: 'Cầu Vồng, Phường Long Bình, Hồ Chí Minh',
       is_new_to_address: true, to_ward_id_v2: delivery.ward_id, to_address_v2: delivery.full_address,
       service_type_id: 2, insurance_value: 0, cod_value: 0,
     });

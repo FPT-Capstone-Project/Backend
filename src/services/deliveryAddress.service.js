@@ -30,6 +30,42 @@ async function resolveAddress(input, config) {
   return { provinceId, provinceName: province.name, wardId, wardName: ward.name, addressLine: addressLine.trim(), fullAddress };
 }
 
+async function validateNewAddress(config, address) {
+  const provinceId = Number(address?.province_id);
+  const wardId = Number(address?.ward_id);
+  if (!isAddressId(provinceId) || !isAddressId(wardId)) {
+    throw new AppError('Invalid GHN address ID', 422, 'GHN_ADDRESS');
+  }
+
+  const [provinces, wards] = await Promise.all([
+    ghn.listRawProvinces(config),
+    ghn.listRawWards(config, provinceId),
+  ]);
+  const province = provinces.find((item) => item._id === provinceId);
+  const ward = wards.find((item) => item._id === wardId);
+
+  if (!province || !ward) {
+    throw new AppError('GHN province or ward is inactive or invalid', 422, 'GHN_ADDRESS');
+  }
+  if (Number.isInteger(ward.parent_id) && ward.parent_id !== provinceId) {
+    throw new AppError('GHN ward does not belong to province', 422, 'GHN_ADDRESS');
+  }
+
+  const canonicalProvinceName = province.name;
+  const canonicalWardName = ward.name;
+  if (address.province_name !== canonicalProvinceName || address.ward_name !== canonicalWardName) {
+    throw new AppError('Address names do not match the GHN catalogue', 422, 'GHN_ADDRESS');
+  }
+
+  return {
+    ...address,
+    province_id: provinceId,
+    province_name: canonicalProvinceName,
+    ward_id: wardId,
+    ward_name: canonicalWardName,
+  };
+}
+
 async function resolveDeliverySnapshot(profile, alternate) {
   const recipientName = profile.customer_name?.trim();
   const recipientPhone = normalizePhone(alternate?.recipientPhone ?? profile.customer_phone);
@@ -83,4 +119,7 @@ async function resolveFarmPickup(config) {
   return { fingerprint, pickup: { name: farm.name.trim(), phone: normalizePhone(farm.phone), ...addressFields(address) } };
 }
 
-module.exports = { isAddressId, resolveAddress, resolveDeliverySnapshot, getFarmConfig, resolveFarmPickup, addressFields };
+module.exports = {
+  isAddressId, resolveAddress, resolveDeliverySnapshot, getFarmConfig,
+  resolveFarmPickup, validateNewAddress, addressFields,
+};

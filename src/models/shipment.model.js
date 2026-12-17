@@ -963,6 +963,91 @@ async function processLockedGhnEvent(client, event, { scope, verifyLink, assessS
   return outcome;
 }
 
+async function updateDeliveryAddress(shipmentId, address, actor) {
+  return withGhnTransaction(async (client) => {
+    const { rows: [shipment] } = await client.query(
+      `SELECT sh.*, o.user_id AS customer_user_id,
+              hr.harvest_method, hr.status AS request_status
+       FROM shipments sh
+       JOIN orders o ON o.order_id = sh.order_id
+       LEFT JOIN harvest_requests hr ON hr.harvest_request_id = sh.harvest_request_id
+       WHERE sh.shipment_id = $1
+       FOR UPDATE OF sh`,
+      [shipmentId],
+    );
+    if (!shipment) throw new AppError('Shipment not found', 404);
+    if (Number(actor.role_id) === 3 && Number(shipment.customer_user_id) !== Number(actor.user_id)) {
+      throw new AppError('Customer can only update the address of their own shipment', 403);
+    }
+    if (shipment.status !== 'PENDING' || shipment.confirmed_at
+      || hasOpenGhnOrder(shipment) || shipment.ghn_order_code) {
+      throw new AppError('Resolve the GHN order before changing the delivery address', 409);
+    }
+    if (shipment.harvest_method !== 'DELIVERY' || shipment.request_status !== 'COMPLETED'
+      || !shipment.harvest_request_id) {
+      throw new AppError('Only completed delivery shipments can use this address update', 409);
+    }
+
+    const shipmentAddress = {
+      province_id: address.provinceId,
+      province_name: address.provinceName,
+      ward_id: address.wardId,
+      ward_name: address.wardName,
+      address_line: address.addressLine,
+      full_address: address.fullAddress,
+      recipient_name: shipment.recipient_name,
+      recipient_phone: shipment.recipient_phone,
+    };
+    const harvestSnapshot = {
+      provinceId: address.provinceId,
+      provinceName: address.provinceName,
+      wardId: address.wardId,
+      wardName: address.wardName,
+      addressLine: address.addressLine,
+      fullAddress: address.fullAddress,
+      addressSource: 'ALTERNATE',
+      recipientName: shipment.recipient_name,
+      recipientPhone: shipment.recipient_phone,
+    };
+
+    await client.query(
+      `UPDATE harvest_requests
+       SET delivery_address = $2,
+           delivery_address_snapshot = $3::jsonb
+       WHERE harvest_request_id = $1`,
+      [shipment.harvest_request_id, address.fullAddress, JSON.stringify(harvestSnapshot)],
+    );
+
+    const { rows: [updated] } = await client.query(
+      `UPDATE shipments SET
+         address = $2,
+         revision = revision + 1,
+         estimated_shipping_fee = NULL,
+         fee_quoted_at = NULL,
+         shipping_fee_confirmed_at = NULL,
+         approval_status = 'PENDING',
+         approved_at = NULL,
+         approved_by = NULL,
+         approval_revision = NULL,
+         shipping_fee_payment_status = 'UNVERIFIED',
+         ghn_order_state = 'NOT_CREATED',
+         ghn_order_code = NULL,
+         ghn_create_reference = NULL,
+         ghn_raw_status = NULL,
+         ghn_status_at = NULL,
+         ghn_delivery_reported_at = NULL,
+         shipping_details = (COALESCE(shipping_details, '{}'::jsonb)
+           - ARRAY['ghn_quote', 'ghn_create', 'delivery_address'])
+           || jsonb_build_object('delivery_address', $3::jsonb)
+       WHERE shipment_id = $1
+       RETURNING shipment_id, order_id, address, recipient_name, recipient_phone,
+                 revision, approval_status, ghn_order_state`,
+      [shipmentId, address.fullAddress, JSON.stringify(shipmentAddress)],
+    );
+    return updated;
+  });
+}
+
 async function withGhnTransaction(operation) {
   const client = await pool.connect();
   let discardClient = false;
@@ -1004,6 +1089,7 @@ module.exports = {
   updateManualStatus,
   updateStatus,
   updateDetails,
+  updateDeliveryAddress,
   createForHarvest,
   changeHarvestShipment,
   validateHarvestRecipient,
