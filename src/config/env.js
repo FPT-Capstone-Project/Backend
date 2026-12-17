@@ -51,10 +51,10 @@ const env = {
   ),
   payosWebhookUrl: process.env.PAYOS_WEBHOOK_URL || '',
 
-  ghnBaseUrl: process.env.GHN_BASE_URL || '',
-  ghnToken: process.env.GHN_TOKEN || '',
-  ghnShopId: process.env.GHN_SHOP_ID || '',
-  ghnWebhookSecret: process.env.GHN_WEBHOOK_SECRET || '',
+  ghnBaseUrl: (process.env.GHN_BASE_URL || '').trim(),
+  ghnToken: (process.env.GHN_TOKEN || '').trim(),
+  ghnShopId: (process.env.GHN_SHOP_ID || '').trim(),
+  ghnWebhookSecret: (process.env.GHN_WEBHOOK_SECRET || '').trim(),
   ghnFrom: {
     name: process.env.GHN_FROM_NAME || '',
     phone: process.env.GHN_FROM_PHONE || '',

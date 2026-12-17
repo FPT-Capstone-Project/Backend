@@ -447,6 +447,7 @@ test('shipment routes restrict listing and status changes to staff roles', async
       updateStatus: handler('update'),
       updateManualStatus: handler('updateManualStatus'),
       updateDetails: handler('updateDetails'),
+      updateDeliveryAddress: handler('updateDeliveryAddress'),
       quoteGhn: handler('quoteGhn'),
       approveGhn: handler('approveGhn'),
       createGhn: handler('createGhn'),

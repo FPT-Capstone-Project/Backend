@@ -34,6 +34,11 @@ async function updateDetails(req, res) {
   res.json({ message: 'Shipment details updated successfully', data: shipment });
 }
 
+async function updateDeliveryAddress(req, res) {
+  const shipment = await shipmentService.updateDeliveryAddress(req.params.id, req.body || {}, req.user);
+  res.json({ message: 'Shipment delivery address updated successfully', data: shipment });
+}
+
 async function updateManualStatus(req, res) {
   try {
     res.json({ data: await shipmentService.updateManualStatus(req.params.id, req.body, req.user) });
@@ -74,5 +79,5 @@ async function syncGhnStatus(req, res) {
   res.json({ data: await shipmentService.syncGhnStatus(req.params.shipmentId, req.body, req.user) });
 }
 
-module.exports = { create, adminList, orderList, updateStatus, updateDetails, updateManualStatus, confirmReceived,
-  quoteGhn, approveGhn, createGhn, syncGhnStatus };
+module.exports = { create, adminList, orderList, updateStatus, updateDetails, updateDeliveryAddress,
+  updateManualStatus, confirmReceived, quoteGhn, approveGhn, createGhn, syncGhnStatus };

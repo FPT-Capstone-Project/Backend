@@ -1,11 +1,88 @@
 const express = require('express');
 const { authenticate, authorizeRoles } = require('../middlewares/auth.middleware');
 const ghn = require('../services/ghnClient.service');
-const { isAddressId } = require('../services/deliveryAddress.service');
+const {
+  isAddressId,
+  resolveAddress,
+  validateNewAddress,
+} = require('../services/deliveryAddress.service');
 const AppError = require('../utils/app-error');
 
 const router = express.Router();
 router.use('/master-data', authenticate, authorizeRoles(1, 2, 3));
+
+router.post('/address/check', authenticate, authorizeRoles(1, 2, 3), async (req, res) => {
+  const { provinceId, wardId, addressLine } = req.body ?? {};
+  if (!isAddressId(provinceId) || !isAddressId(wardId)
+    || typeof addressLine !== 'string' || !addressLine.trim() || addressLine.length > 850) {
+    throw new AppError('provinceId, wardId and addressLine are required', 400, 'GHN_ADDRESS');
+  }
+
+  const config = ghn.getConfig();
+  const address = await resolveAddress({ provinceId, wardId, addressLine }, config);
+  const canonical = await validateNewAddress(config, {
+    province_id: address.provinceId,
+    province_name: address.provinceName,
+    ward_id: address.wardId,
+    ward_name: address.wardName,
+    address_line: address.addressLine,
+    full_address: address.fullAddress,
+  });
+
+  res.json({
+    data: {
+      provinceId: canonical.province_id,
+      provinceName: canonical.province_name,
+      wardId: canonical.ward_id,
+      wardName: canonical.ward_name,
+      addressLine: canonical.address_line,
+      fullAddress: canonical.full_address,
+      streetValidatedByGhn: false,
+    },
+  });
+});
+
+/**
+ * @openapi
+ * /api/ghn/address/check:
+ *   post:
+ *     tags: [Shipments]
+ *     summary: Validate province/ward and build a canonical GHN two-level address
+ *     description: Validates province and ward against the active GHN catalogue and normalizes names/full address. It does not prove that an entered street-level address is mapped by GHN.
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [provinceId, wardId, addressLine]
+ *             properties:
+ *               provinceId: { type: integer, minimum: 1 }
+ *               wardId: { type: integer, minimum: 1 }
+ *               addressLine: { type: string, minLength: 1, maxLength: 850 }
+ *           example:
+ *             provinceId: 1000001
+ *             wardId: 1003580
+ *             addressLine: "01 Đ. Võ Văn Ngân"
+ *     responses:
+ *       200:
+ *         description: Canonical province/ward/address. streetValidatedByGhn is always false because this endpoint only validates the GHN catalogue.
+ *         content:
+ *           application/json:
+ *             example:
+ *               data:
+ *                 provinceId: 1000001
+ *                 provinceName: "Hồ Chí Minh"
+ *                 wardId: 1003580
+ *                 wardName: "Phường Thủ Đức"
+ *                 addressLine: "01 Đ. Võ Văn Ngân"
+ *                 fullAddress: "01 Đ. Võ Văn Ngân, Phường Thủ Đức, Hồ Chí Minh"
+ *                 streetValidatedByGhn: false
+ *       400: { description: Invalid address payload }
+ *       401: { description: Authentication required }
+ *       422: { description: Province or ward is inactive/invalid }
+ */
 
 /**
  * @openapi

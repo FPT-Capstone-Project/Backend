@@ -1,6 +1,8 @@
 const shipmentModel = require('../models/shipment.model');
 const ghnShipment = require('./ghnShipment.service');
 const AppError = require('../utils/app-error');
+const ghn = require('./ghnClient.service');
+const { resolveAddress } = require('./deliveryAddress.service');
 
 const SHIPMENT_STATUSES = ['PENDING', 'SHIPPED', 'IN_TRANSIT', 'DELIVERED', 'CANCELLED', 'RETURNED'];
 
@@ -177,6 +179,19 @@ async function updateShipmentDetails(shipmentId, payload = {}) {
   );
 }
 
+async function updateDeliveryAddress(shipmentId, payload, actor) {
+  const id = parseId(shipmentId, 'shipmentId');
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+    || Object.keys(payload).some((field) => !['provinceId', 'wardId', 'addressLine'].includes(field))) {
+    throw new AppError('Only provinceId, wardId and addressLine are accepted', 400);
+  }
+  if (![1, 2, 3].includes(Number(actor?.role_id))) {
+    throw new AppError('Admin, Farm Operator or Customer role required', 403);
+  }
+  const address = await resolveAddress(payload, ghn.getConfig());
+  return shipmentModel.updateDeliveryAddress(id, address, actor);
+}
+
 module.exports = {
   quoteGhnShipment: (id, body) => ghnShipment.quoteShipment(parseId(id, 'shipmentId'), body),
   approveGhnQuote: (id, body, actor) => ghnShipment.approveQuote(parseId(id, 'shipmentId'), body, actor),
@@ -188,5 +203,6 @@ module.exports = {
   updateShipmentStatus,
   updateManualStatus,
   updateShipmentDetails,
+  updateDeliveryAddress,
   confirmReceived,
 };

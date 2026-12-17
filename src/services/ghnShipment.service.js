@@ -2,7 +2,7 @@ const AppError = require('../utils/app-error');
 const ghn = require('./ghnClient.service');
 const model = require('../models/ghnShipment.model');
 const { getGhnSyncLink, applyGhnOrderInfo } = require('../models/shipment.model');
-const { resolveFarmPickup } = require('./deliveryAddress.service');
+const { resolveFarmPickup, validateNewAddress } = require('./deliveryAddress.service');
 const { parseTime, statuses, assessStatus } = require('./ghnWebhook.service');
 
 const requiredNotes = new Set(['KHONGCHOXEMHANG', 'CHOXEMHANGKHONGTHU', 'CHOTHUHANG']);
@@ -42,44 +42,53 @@ async function quoteShipment(id, body = {}) {
     throw new AppError('The cultivation shipment requires a valid mushroom type name', 422, 'GHN_ITEM_REQUIRED');
   }
   const { pickup, fingerprint } = await resolveFarmPickup(config);
+  const [validPickup, validDelivery] = await Promise.all([
+    validateNewAddress(config, pickup),
+    validateNewAddress(config, delivery),
+  ]);
   const serviceType = parcel.weight >= 20000 ? 5 : 2;
   // Package details describe a single physical parcel for this harvest.
   const items = [{ name: shipment.product_name.trim(), quantity: 1, ...(serviceType === 5 ? parcel : {}) }];
   const feeRequest = {
     ...parcel,
     is_new_from_address: true,
-    from_ward_id_v2: pickup.ward_id,
-    from_address_v2: pickup.full_address,
+    from_ward_id_v2: validPickup.ward_id,
+    from_address_v2: validPickup.full_address,
     is_new_to_address: true,
-    to_ward_id_v2: delivery.ward_id,
-    to_address_v2: delivery.full_address,
+    to_ward_id_v2: validDelivery.ward_id,
+    to_address_v2: validDelivery.full_address,
     service_type_id: serviceType,
     insurance_value: 0,
     cod_value: 0,
     ...(serviceType === 5 ? { items } : {}),
   };
-  const total = await ghn.calculateFee(config, feeRequest);
   const createRequest = {
     ...parcel,
     items,
     service_type_id: serviceType,
     is_new_from_address: true,
-    from_name: pickup.name,
-    from_phone: pickup.phone,
-    from_address: pickup.full_address,
-    from_ward_name: pickup.ward_name,
-    from_province_name: pickup.province_name,
+    from_name: validPickup.name,
+    from_phone: validPickup.phone,
+    from_address: validPickup.full_address,
+    from_ward_name: validPickup.ward_name,
+    from_province_name: validPickup.province_name,
     is_new_to_address: true,
-    to_name: delivery.recipient_name,
-    to_phone: delivery.recipient_phone,
-    to_address: delivery.full_address,
-    to_ward_name: delivery.ward_name,
-    to_province_name: delivery.province_name,
+    to_name: validDelivery.recipient_name,
+    to_phone: validDelivery.recipient_phone,
+    to_address: validDelivery.full_address,
+    to_ward_name: validDelivery.ward_name,
+    to_province_name: validDelivery.province_name,
     required_note: requiredNote,
     insurance_value: 0,
   };
+  await ghn.previewCreate(config, {
+    ...createRequest,
+    payment_type_id: 2,
+    cod_amount: 0,
+  });
+  const total = await ghn.calculateFee(config, feeRequest);
   return model.saveQuote(shipment, config.scope, {
-    pickup_address: pickup, delivery_address: delivery, parcel, from_config: fingerprint,
+    pickup_address: validPickup, delivery_address: validDelivery, parcel, from_config: fingerprint,
     fee_request: feeRequest, body: createRequest,
   }, total);
 }
@@ -133,6 +142,13 @@ async function createOrder(id, body, actor) {
     });
   } catch (error) {
     const definitive = !reservation.replay && ['GHN_REJECTED', 'GHN_AUTH'].includes(error.code);
+    console.warn('[GHN CREATE FAILURE]', {
+      errorCode: error.code,
+      replay: reservation.replay,
+      attempt: reservation.attempt,
+      reference: reservation.reference,
+      definitive,
+    });
     const outcome = await model.finishFailure(id, config.scope, reservation, actor, error, definitive);
     if (outcome.action === 'linked') return { status: 200, data: resultFor(id, outcome) };
     if (['GHN_REJECTED', 'GHN_AUTH'].includes(error.code)) throw error;

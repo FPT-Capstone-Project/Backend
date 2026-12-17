@@ -23,6 +23,19 @@ function getConfig() {
 async function request(config, path, { query, body, timeoutMs = 3000 } = {}) {
   const url = new URL(path, config.baseUrl);
   if (query) url.search = new URLSearchParams(query).toString();
+  const logRequest = result => {
+    if (result.status < 400) return;
+    console.warn('[GHN gateway rejected]', {
+      path: url.pathname,
+      status: result.status,
+      code: result.json?.code,
+      code_message: result.json?.code_message,
+      code_message_value: result.json?.code_message_value,
+      message: result.json?.message,
+      message_display: result.json?.message_display,
+      requestBody: body,
+    });
+  };
   let response;
   let json;
   try {
@@ -34,10 +47,17 @@ async function request(config, path, { query, body, timeoutMs = 3000 } = {}) {
       redirect: 'error',
     });
     json = await response.json().catch(() => null);
-  } catch {
+  } catch (error) {
+    console.warn('[GHN request unavailable]', {
+      path: url.pathname,
+      name: error?.name,
+      message: error?.message,
+    });
     throw new AppError('GHN did not respond in time or is unavailable', 503, 'GHN_UNAVAILABLE');
   }
-  return { status: response.status, json, ok: response.ok && json?.code === 200 };
+  const result = { status: response.status, json, ok: response.ok && json?.code === 200 };
+  logRequest(result);
+  return result;
 }
 
 function gatewayError(result) {
@@ -60,8 +80,15 @@ async function calculateFee(config, body) {
   return total;
 }
 
+async function previewCreate(config, body) {
+  const result = await request(config, orderPath + 'preview', { body, timeoutMs: 8000 });
+  if (!result.ok) throw gatewayError(result);
+  if (result.json.data?.order_code !== '') throw gatewayError(result);
+  return result.json.data;
+}
+
 async function sendCreate(config, body) {
-  const result = await request(config, orderPath + 'create', { body });
+  const result = await request(config, orderPath + 'create', { body, timeoutMs: 8000 });
   if (!result.ok) throw gatewayError(result);
   const data = result.json.data;
   if (!validOrderCode(data?.order_code)) throw gatewayError(result);
@@ -91,8 +118,8 @@ async function orderInfo(config, { code, reference }) {
   return order;
 }
 
-function catalogue(config, path, provinceId) {
-  const key = [config.scope, path, provinceId].join(':');
+function catalogue(config, path, provinceId, includeMetadata = false) {
+  const key = [config.scope, path, provinceId, includeMetadata].join(':');
   const now = Date.now();
   const cached = catalogueCache.get(key);
   if (cached?.expiresAt > now) return cached.data;
@@ -113,7 +140,9 @@ function catalogue(config, path, provinceId) {
     }
     return [...rows.values()]
       .filter((row) => row.status === 1 && typeof row.name === 'string' && row.name.trim())
-      .map(({ _id, name }) => ({ _id, name }));
+      .map((row) => includeMetadata
+        ? { _id: row._id, name: row.name, status: row.status, parent_id: row.parent_id }
+        : { _id: row._id, name: row.name });
   })();
   catalogueCache.set(key, { data, expiresAt: now + catalogueTtl });
   data.catch(() => {
@@ -137,4 +166,15 @@ async function listWards(config, provinceId) {
   return catalogue(config, 'ward/all-by-province-id', provinceId);
 }
 
-module.exports = { getConfig, calculateFee, sendCreate, orderInfo, validOrderCode, listProvinces, getProvince, listWards };
+function listRawProvinces(config) {
+  return catalogue(config, 'province/all', undefined, true);
+}
+
+function listRawWards(config, provinceId) {
+  return catalogue(config, 'ward/all-by-province-id', provinceId, true);
+}
+
+module.exports = {
+  getConfig, calculateFee, sendCreate, orderInfo, validOrderCode,
+  previewCreate, listProvinces, getProvince, listWards, listRawProvinces, listRawWards,
+};
