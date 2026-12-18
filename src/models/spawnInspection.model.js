@@ -206,7 +206,7 @@ async function createInspection(sessionId, inspectedBy, data) {
         client,
         session,
         data.replacementQuantity,
-        `Spawn replacement for inspection ${inspection.inspection_id}`,
+        `Xuất phôi thay thế cho lần kiểm tra #${inspection.inspection_id}`,
       );
     }
 
@@ -250,7 +250,7 @@ async function updateInspection(sessionId, inspectionId, data) {
         client,
         session,
         replacementDifference,
-        `Corrected spawn replacement for inspection ${inspectionId}`,
+        `Điều chỉnh xuất phôi thay thế cho lần kiểm tra #${inspectionId}`,
       );
     } else if (replacementDifference < 0) {
       const quantity = Math.abs(replacementDifference);
@@ -282,7 +282,7 @@ async function updateInspection(sessionId, inspectionId, data) {
           quantity,
           Number(inventory.quantity),
           Number(updatedInventory.rows[0].quantity),
-          `Reversed spawn replacement correction for inspection ${inspectionId}`,
+          `Hoàn nhập điều chỉnh xuất phôi thay thế cho lần kiểm tra #${inspectionId}`,
         ],
       );
     }
@@ -352,7 +352,7 @@ async function replaceAbnormalSpawn(inspectionId, quantity) {
       client,
       { session_id: inspection.session_id, mushroom_type_id: inspection.mushroom_type_id },
       quantity,
-      `Spawn replacement for inspection ${inspection.inspection_id}`,
+      `Xuất phôi thay thế cho lần kiểm tra #${inspection.inspection_id}`,
     );
     const updated = await client.query(
       `UPDATE spawn_inspections

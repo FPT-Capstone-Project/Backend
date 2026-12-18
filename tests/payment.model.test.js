@@ -388,7 +388,7 @@ test('fulfills a paid order idempotently, deducts spawn, and records an OUT tran
   const inventoryUpdate = statements.find(({ statement }) => statement.startsWith('UPDATE spawn_inventory'));
   assert.deepEqual(inventoryUpdate.values, [41, 4]);
   const inventoryTransaction = statements.find(({ statement }) => statement.startsWith('INSERT INTO inventory_transactions'));
-  assert.deepEqual(inventoryTransaction.values.slice(0, 6), [41, 77, 4, 12, 8, 'Cultivation order 11']);
+  assert.deepEqual(inventoryTransaction.values.slice(0, 6), [41, 77, 4, 12, 8, 'Xuất phôi cho đơn thuê khay #11']);
 });
 
 test('marks a pending PayOS payment failed and leaves the order pending for retry', async () => {
