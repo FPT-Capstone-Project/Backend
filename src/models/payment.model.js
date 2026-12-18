@@ -488,7 +488,7 @@ async function fulfillCultivationPlan(client, orderId, plan) {
       spawnQuantity,
       inventoryBefore,
       Number(inventoryAfter.quantity),
-      `Cultivation order ${orderId}`,
+      `Xuất phôi cho đơn thuê khay #${orderId}`,
     ],
   );
 

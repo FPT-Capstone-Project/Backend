@@ -221,7 +221,7 @@ router.use(authenticate, authorizeRoles(1, 2));
  *                 },
  *                 "notes": {
  *                   "type": "string",
- *                   "example": "Physical stock count adjustment"
+ *                   "example": "Điều chỉnh tồn kho sau kiểm kê thực tế"
  *                 }
  *               }
  *             }
@@ -497,7 +497,7 @@ router.use(authenticate, authorizeRoles(1, 2));
  *                 },
  *                 "notes": {
  *                   "type": "string",
- *                   "example": "Physical stock count adjustment"
+ *                   "example": "Điều chỉnh tồn kho sau kiểm kê thực tế"
  *                 }
  *               }
  *             }
