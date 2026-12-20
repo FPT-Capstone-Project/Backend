@@ -438,8 +438,8 @@ async function completeHarvestRequest(client, request) {
     `INSERT INTO notifications (
        user_id, notification_type, title, message, reference_type, reference_id
      )
-     VALUES ($1, 'CULTIVATION_COMPLETED', 'Vụ trồng đã hoàn tất',
-             'Phiên nuôi trồng của bạn đã được thu hoạch.',
+     VALUES ($1, 'CULTIVATION_COMPLETED', 'Đơn hàng đã hoàn tất',
+             'Đơn hàng của bạn đã được thu hoạch.',
              'CULTIVATION_SESSION', $2)`,
     [request.customer_id, request.session_id],
   );

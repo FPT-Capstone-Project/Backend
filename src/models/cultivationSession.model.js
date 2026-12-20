@@ -538,8 +538,8 @@ async function assignTraysForAdmin(sessionId, data, inspectedBy) {
       `INSERT INTO notifications (
          user_id, notification_type, title, message, reference_type, reference_id
        )
-       VALUES ($1, 'CULTIVATION_STATUS', 'Vụ trồng đã bắt đầu',
-               'Khay đã được bố trí và quá trình nuôi trồng đang diễn ra.',
+       VALUES ($1, 'CULTIVATION_STATUS', 'Đơn hàng đã bắt đầu',
+               'Đơn hàng đã bắt đầu xử lý và quá trình nuôi trồng đang diễn ra.',
                'CULTIVATION_SESSION', $2)`,
       [session.user_id, sessionId],
     );
@@ -1402,8 +1402,8 @@ async function completeForAdmin(sessionId, note) {
       `INSERT INTO notifications (
          user_id, notification_type, title, message, reference_type, reference_id
        )
-       VALUES ($1, 'CULTIVATION_COMPLETED', 'Đã hoàn tất phiên trồng trọt',
-               COALESCE($2, 'Phiên trồng trọt của bạn đã hoàn tất.'),
+       VALUES ($1, 'CULTIVATION_COMPLETED', 'Đơn hàng đã hoàn tất',
+               COALESCE($2, 'Đơn hàng của bạn đã hoàn tất.'),
                'CULTIVATION_SESSION', $3)`,
       [session.user_id, note ?? null, sessionId],
     );
@@ -1489,7 +1489,7 @@ async function cancelForAdmin(sessionId, reason) {
       `INSERT INTO notifications (
          user_id, notification_type, title, message, reference_type, reference_id
        )
-       VALUES ($1, 'CULTIVATION_CANCELLED', 'Phiên trồng trọt đã bị hủy',
+       VALUES ($1, 'CULTIVATION_CANCELLED', 'Đơn hàng đã bị hủy',
                $2, 'CULTIVATION_SESSION', $3)`,
       [session.user_id, reason, sessionId],
     );

@@ -10,7 +10,7 @@ const router = express.Router();
  *   post:
  *     tags: [Disease Management]
  *     summary: Create a knowledge-base entry
- *     description: Expert or Admin creates a PENDING_REVIEW entry.
+ *     description: Expert or Admin creates an entry that is automatically approved.
  *     security: [{ bearerAuth: [] }]
  *     requestBody:
  *       required: true
@@ -154,7 +154,7 @@ const router = express.Router();
  *   put:
  *     tags: [Disease Management]
  *     summary: Update a knowledge-base entry
- *     description: Updating an approved entry resets it to PENDING_REVIEW.
+ *     description: Updating an entry automatically approves it.
  *     security: [{ bearerAuth: [] }]
  *     parameters:
  *       - { in: path, name: id, required: true, schema: { type: integer } }

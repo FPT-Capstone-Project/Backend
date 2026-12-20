@@ -200,9 +200,10 @@ async function create(data) {
   const result = await pool.query(
     `INSERT INTO public.cultivation_knowledge_base (
        issue_type, problem_title, problem_description, keywords,
-       diagnosis, solution, severity, created_by
+       diagnosis, solution, severity, created_by,
+       approval_status, approved_by, approved_at
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'APPROVED', $9, NOW())
      RETURNING *`,
     [
       data.issueType,
@@ -213,12 +214,13 @@ async function create(data) {
       data.solution,
       data.severity ?? null,
       data.createdBy,
+      data.approvedBy,
     ],
   );
   return result.rows[0];
 }
 
-async function updateById(id, data) {
+async function updateById(id, data, approvedBy) {
   const fields = [];
   const values = [];
   const columns = {
@@ -235,13 +237,13 @@ async function updateById(id, data) {
     values.push(data[key]);
     fields.push(`${column} = $${values.length}`);
   }
-  values.push(id);
+  values.push(approvedBy, id);
   const result = await pool.query(
     `UPDATE public.cultivation_knowledge_base
      SET ${fields.join(', ')},
-         approval_status = 'PENDING_REVIEW',
-         approved_by = NULL,
-         approved_at = NULL,
+         approval_status = 'APPROVED',
+         approved_by = $${values.length - 1},
+         approved_at = NOW(),
          updated_at = NOW()
      WHERE knowledge_id = $${values.length}
      RETURNING *`,
