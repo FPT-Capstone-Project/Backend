@@ -177,7 +177,11 @@ async function create(user, payload = {}) {
   const actor = await getActor(user);
   requireExpert(actor);
   const data = parseKnowledgeData(payload, { create: true });
-  return knowledgeModel.create({ ...data, createdBy: actor.userId });
+  return knowledgeModel.create({
+    ...data,
+    createdBy: actor.userId,
+    approvedBy: actor.userId,
+  });
 }
 
 async function list(user, query = {}) {
@@ -222,7 +226,11 @@ async function update(user, value, payload = {}) {
   const actor = await getActor(user);
   requireExpert(actor);
   const data = parseKnowledgeData(payload);
-  const updated = await knowledgeModel.updateById(parseId(value, 'knowledgeId'), data);
+  const updated = await knowledgeModel.updateById(
+    parseId(value, 'knowledgeId'),
+    data,
+    actor.userId,
+  );
   if (!updated) throw new AppError('Knowledge not found', 404);
   return updated;
 }

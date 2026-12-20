@@ -77,8 +77,8 @@ router.patch('/:notificationId/confirm-repair', authenticate, authorizeRoles(2),
  *                 default: OPERATOR_MESSAGE
  *                 description: Optional notification type; trimmed and normalized to uppercase.
  *           example:
- *             title: Thông báo về quá trình trồng nấm
- *             message: Farm Operator muốn cập nhật tình trạng trồng nấm của bạn.
+ *             title: Thông báo về đơn hàng
+ *             message: Farm Operator muốn cập nhật tình trạng đơn hàng của bạn.
  *             type: OPERATOR_MESSAGE
  *     responses:
  *       201:
@@ -97,8 +97,8 @@ router.patch('/:notificationId/confirm-repair', authenticate, authorizeRoles(2),
  *                 notification_id: 21
  *                 user_id: 8
  *                 notification_type: OPERATOR_MESSAGE
- *                 title: Thông báo về quá trình trồng nấm
- *                 message: Farm Operator muốn cập nhật tình trạng trồng nấm của bạn.
+ *                 title: Thông báo về đơn hàng
+ *                 message: Farm Operator muốn cập nhật tình trạng đơn hàng của bạn.
  *                 reference_type: CULTIVATION_SESSION
  *                 reference_id: 17
  *                 created_at: '2026-11-04T14:30:00.000Z'
@@ -120,6 +120,43 @@ router.post(
   authenticate,
   authorizeRoles(1, 2),
   notificationController.sendCultivationSessionNotification,
+);
+
+/**
+ * @openapi
+ * /api/notifications/orders/{orderId}:
+ *   post:
+ *     tags: [Notifications]
+ *     summary: Send a notification to the Customer who owns an order
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema: { type: integer, minimum: 1 }
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               title: { type: string, minLength: 1, maxLength: 100, default: Thông báo về đơn hàng }
+ *               message: { type: string, minLength: 1, maxLength: 1000, default: Farm Operator muốn cập nhật tình trạng đơn hàng của bạn. }
+ *               type: { type: string, enum: [OPERATOR_MESSAGE, MUSHROOM_DISEASE, DEVICE_ISSUE], default: OPERATOR_MESSAGE }
+ *           example:
+ *             title: Thông báo về đơn hàng
+ *             message: Farm Operator muốn cập nhật tình trạng đơn hàng của bạn.
+ *             type: OPERATOR_MESSAGE
+ *     responses:
+ *       201: { description: Notification saved with reference_type ORDER }
+ *       404: { description: Order or Customer recipient not found }
+ */
+router.post(
+  '/orders/:orderId',
+  authenticate,
+  authorizeRoles(1, 2),
+  notificationController.sendOrderNotification,
 );
 
 /**

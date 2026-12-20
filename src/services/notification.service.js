@@ -85,6 +85,38 @@ async function sendCultivationSessionNotification(sessionId, payload = {}, creat
   return notification;
 }
 
+async function sendOrderNotification(orderId, payload = {}, createdBy) {
+  const body = payload && typeof payload === 'object' ? payload : {};
+  const id = parseId(orderId, 'orderId');
+  const message = body.message === undefined
+    ? 'Farm Operator muốn cập nhật tình trạng đơn hàng của bạn.'
+    : normalizeMessage(body.message);
+  const title = body.title === undefined
+    ? 'Thông báo về đơn hàng'
+    : normalizeTitle(body.title);
+  const type = normalizeType(body.type);
+  const operatorId = parseId(createdBy, 'createdBy');
+  const recipient = await notificationModel.findOrderRecipient(id);
+  if (!recipient) throw new AppError('Order not found', 404);
+  if (!recipient.user_id || Number(recipient.role_id) !== 3) {
+    throw new AppError('Customer recipient not found', 404);
+  }
+  if (recipient.user_status !== 'ACTIVE') {
+    throw new AppError('Recipient account is not active', 409);
+  }
+
+  const notification = await notificationModel.createForOrder({
+    orderId: id,
+    userId: recipient.user_id,
+    message,
+    title,
+    type,
+    createdBy: operatorId,
+  });
+  notificationRealtime.publishNewNotification(recipient.user_id, notification.notification_id);
+  return notification;
+}
+
 // Older consultation notifications stored the English templates in the database.
 const legacyConsultationText = new Map([
   ['Treatment update submitted', ['Trang trại đã gửi kết quả xử lý',
@@ -173,6 +205,7 @@ async function confirmDeviceRepair(userId, notificationId, payload = {}) {
 
 module.exports = {
   confirmDeviceRepair,
+  sendOrderNotification,
   sendCultivationSessionNotification,
   getNotifications,
   markNotificationAsRead,

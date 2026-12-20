@@ -37,6 +37,31 @@ async function findSessionRecipient(sessionId) {
   return result.rows[0] || null;
 }
 
+async function findOrderRecipient(orderId) {
+  const result = await pool.query(
+    `SELECT o.order_id, o.status, u.user_id, u.role_id, u.status AS user_status
+     FROM orders o
+     LEFT JOIN users u ON u.user_id = o.user_id
+     WHERE o.order_id = $1
+     LIMIT 1`,
+    [orderId],
+  );
+  return result.rows[0] || null;
+}
+
+async function createForOrder({ orderId, userId, type, title, message, createdBy }) {
+  const result = await pool.query(
+    `INSERT INTO notifications (
+       user_id, notification_type, title, message, created_by,
+       reference_type, reference_id
+     )
+     VALUES ($1, $2, $3, $4, $5, 'ORDER', $6)
+     RETURNING ${sentNotificationColumns}`,
+    [userId, type, title, message, createdBy, orderId],
+  );
+  return result.rows[0] || null;
+}
+
 async function createForSession({ sessionId, userId, type, title, message, createdBy }) {
   const result = await pool.query(
     `INSERT INTO notifications (
@@ -124,6 +149,8 @@ async function markAllAsReadByUserId(userId) {
 
 module.exports = {
   findSessionRecipient,
+  findOrderRecipient,
+  createForOrder,
   createForSession,
   findAllByUserId,
   markAsReadById,

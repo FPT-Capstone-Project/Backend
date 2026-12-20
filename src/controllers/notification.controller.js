@@ -32,6 +32,16 @@ async function sendCultivationSessionNotification(req, res) {
   res.status(201).json({ message: 'Notification sent successfully', data: notification });
 }
 
+async function sendOrderNotification(req, res) {
+  const { title, message, type } = req.body || {};
+  const notification = await notificationService.sendOrderNotification(
+    req.params.orderId,
+    { title, message, type },
+    req.user.user_id,
+  );
+  res.status(201).json({ message: 'Notification sent successfully', data: notification });
+}
+
 async function confirmDeviceRepair(req, res) {
   const incident = await notificationService.confirmDeviceRepair(
     req.user.user_id, req.params.notificationId, req.body,
@@ -39,4 +49,11 @@ async function confirmDeviceRepair(req, res) {
   res.json({ message: 'Đã xác nhận sửa xong thiết bị', data: incident });
 }
 
-module.exports = { list, markRead, markAllRead, sendCultivationSessionNotification, confirmDeviceRepair };
+module.exports = {
+  list,
+  markRead,
+  markAllRead,
+  sendCultivationSessionNotification,
+  sendOrderNotification,
+  confirmDeviceRepair,
+};
