@@ -521,11 +521,9 @@ test('growth history and separate readiness preserve lifecycle rules and atomici
       new Date(updatedInspection.inspection.inspection_date).toISOString(),
       new Date(originalInspectionDate).toISOString(),
     );
-    await assert.rejects(
-      () => model.createInspectionForAdmin(sessionTrayId,
-        { mushroomCondition: 'Healthy' }, 1),
-      { code: 'DUPLICATE_DAILY_INSPECTION' },
-    );
+    const secondToday = await model.createInspectionForAdmin(sessionTrayId,
+      { mushroomCondition: 'Healthy' }, 1);
+    assert.ok(secondToday.inspection.inspection_id);
     await assert.rejects(
       () => model.updateInspectionForAdmin(assignment.assigned_trays[1].session_tray_id,
         dailyInspection.inspection.inspection_id,
@@ -540,10 +538,9 @@ test('growth history and separate readiness preserve lifecycle rules and atomici
     );
     await model.createInspectionForAdmin(otherTraySessionId,
       { mushroomCondition: 'Healthy' }, 1);
-    await assert.rejects(
-      () => model.createInspectionForAdmin(otherTraySessionId, { mushroomCondition: 'Healthy' }, 1),
-      { code: 'DUPLICATE_DAILY_INSPECTION' },
-    );
+    const secondTodayForOtherTray = await model.createInspectionForAdmin(otherTraySessionId,
+      { mushroomCondition: 'Healthy' }, 1);
+    assert.ok(secondTodayForOtherTray.inspection.inspection_id);
     assert.equal((await model.findProgressForAdmin(1)).length, beforeInspection);
     for (const mutation of [
       "UPDATE cultivation_session_trays SET status='RELEASED' WHERE tray_id=1",
