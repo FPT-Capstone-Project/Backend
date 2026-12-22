@@ -187,9 +187,9 @@ test('cultivation tray growth APIs work against the repository schema', async (t
       mushroom_condition: 'NORMAL',
       notes: 'Pins observed',
     });
-    const duplicate = await request('/inspections', form({ qr_token: 'first' }));
-    assert.equal(duplicate.status, 409);
-    assert.equal(duplicate.body.code, 'DUPLICATE_DAILY_INSPECTION');
+    const secondToday = await request('/inspections', form({ qr_token: 'first', mushroom_condition: 'NORMAL' }));
+    assert.equal(secondToday.status, 201);
+    assert.ok(secondToday.body.data.inspection.inspection_id);
   });
 
   await t.test('writes history only for a changed consensus and preserves progress metadata', async () => {

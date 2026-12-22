@@ -250,14 +250,6 @@ test('farm workflow qualifies spawn without assigning trays or activating cultiv
       notes: 'One spawn unit requires replacement',
     });
     assert.equal(restingInspection.stage, 'RESTING');
-    await assert.rejects(
-      () => model.createInspection(1, 1, {
-        totalChecked: 6,
-        normalQuantity: 6,
-        condition: 'NORMAL',
-      }),
-      { code: 'DUPLICATE_DAILY_INSPECTION' },
-    );
     const replacement = await model.replaceAbnormalSpawn(restingInspection.inspection_id, 1);
     assert.equal(replacement.replacement_quantity, 1);
     await model.createImage(restingInspection.inspection_id, 'https://images.example.test/spawn.jpg', 'Day 1');
@@ -339,6 +331,32 @@ test('farm workflow qualifies spawn without assigning trays or activating cultiv
   } finally {
     await db.close();
   }
+});
+
+test('allows multiple spawn inspections for the same session on the same day', async () => {
+  const db = await setupWorkflowDatabase();
+  try {
+    const model = loadModel(db);
+    await model.changeStage(1, 'SPAWN_RESTING');
+    await model.createInspection(1, 1, {
+      totalChecked: 6,
+      normalQuantity: 4,
+      warningQuantity: 1,
+      abnormalQuantity: 1,
+      condition: 'ABNORMAL',
+    });
+    await model.createInspection(1, 1, {
+      totalChecked: 6,
+      normalQuantity: 6,
+      warningQuantity: 0,
+      abnormalQuantity: 0,
+      condition: 'NORMAL',
+    });
+    const count = await db.query(
+      'SELECT COUNT(*)::int AS count FROM spawn_inspections WHERE session_id = 1',
+    );
+    assert.equal(count.rows[0].count, 2);
+  } finally { await db.close(); }
 });
 
 test('updating a spawn inspection corrects replacement inventory transactionally', async () => {
