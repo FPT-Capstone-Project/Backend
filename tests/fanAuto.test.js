@@ -53,7 +53,7 @@ test('real fan start identifies the failed prerequisite', async()=>{
  assert.throws(validate,/FAN_AUTO_REAL_ENABLED/);
  f.env.FAN_AUTO_REAL_ENABLED='true';
  f.disconnect();
- assert.throws(validate,/MQTT/);
+ assert.throws(validate,/kết nối giữa hệ thống và bộ điều khiển tầng/);
  f.connect();
  for(const channel of [4,5]) {
   floor.fan_ssr_channel=channel;
