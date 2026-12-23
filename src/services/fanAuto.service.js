@@ -16,7 +16,7 @@ function createService(repo = repository, transport = mqtt,
   && now() - new Date(f.last_seen_at).getTime() <= 60000;
  function realRunBlocker(f) {
   if (env.FAN_AUTO_REAL_ENABLED !== 'true') return 'Backend chưa bật chế độ AUTO cho quạt thật (FAN_AUTO_REAL_ENABLED).';
-  if (!online(f)) return 'Hãy kiểm tra kết nối MQTT và bộ điều khiển tầng. AUTO cần tín hiệu trực tuyến trong 60 giây gần nhất.';
+  if (!online(f)) return 'Hãy kiểm tra kết nối giữa hệ thống và bộ điều khiển tầng. AUTO cần tín hiệu trực tuyến trong 60 giây gần nhất.';
   return null;
  }
  function mapped(f) {
