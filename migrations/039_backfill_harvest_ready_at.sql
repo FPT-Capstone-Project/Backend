@@ -17,7 +17,12 @@ WHERE s.session_id = p.session_id
     SELECT 1 FROM public.notifications n
     WHERE n.reference_type = 'CULTIVATION_SESSION' AND n.reference_id = s.session_id
       AND n.notification_type = 'OPERATOR_MESSAGE' AND n.created_by IS NULL
-      AND n.title = 'Mushrooms ready for harvest'
-      AND n.message = 'Please choose pickup at the farm or external delivery.'
+      AND (
+        (n.title = 'Mushrooms ready for harvest'
+         AND n.message = 'Please choose pickup at the farm or external delivery.')
+        OR
+        (n.title = 'Nấm đã sẵn sàng thu hoạch'
+         AND n.message = 'Vui lòng chọn nhận nấm tại trang trại hoặc giao hàng bên ngoài.')
+      )
       AND n.created_at = p.updated_at
   );

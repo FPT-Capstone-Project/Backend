@@ -728,8 +728,8 @@ test('PICKUP uses the Vietnam calendar day of harvest readiness and the actual a
         (1, 'MATURATION', '2026-11-25T22:30:00Z'),
         (2, 'MATURATION', '2026-11-25T22:30:00Z'), (2, 'MATURATION', '2026-11-26T00:00:00Z');
       INSERT INTO notifications (user_id, notification_type, title, message, reference_type, reference_id, created_at)
-      SELECT 3, 'OPERATOR_MESSAGE', 'Mushrooms ready for harvest',
-             'Please choose pickup at the farm or external delivery.',
+      SELECT 3, 'OPERATOR_MESSAGE', 'Nấm đã sẵn sàng thu hoạch',
+             'Vui lòng chọn nhận nấm tại trang trại hoặc giao hàng bên ngoài.',
              'CULTIVATION_SESSION', session_id, '2026-11-25T22:30:00Z'
       FROM cultivation_sessions WHERE session_id IN (1, 2);
     `);
