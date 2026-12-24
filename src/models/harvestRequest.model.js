@@ -402,7 +402,7 @@ async function completeHarvestRequest(client, request) {
       latestProgress?.start_date ?? null,
       latestProgress?.expected_harvest_date ?? null,
       latestProgress?.condition ?? null,
-      'Cultivation session completed after harvest',
+      'Phiên trồng đã hoàn tất sau khi thu hoạch',
     ],
   );
   const remainingSessions = await client.query(

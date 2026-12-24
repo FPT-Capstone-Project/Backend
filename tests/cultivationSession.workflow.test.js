@@ -429,7 +429,7 @@ test('WF-03 assigns only Farm Operator selected trays, activates cultivation, re
         session_tray_id: tray.session_tray_id,
         inspected_by: 2,
         growth_status: 'FRUITING_INITIATION',
-        notes: 'Initial report created after tray assignment',
+        notes: 'Báo cáo ban đầu được tạo sau khi phân khay',
         source: 'AUTO',
       })),
     );
