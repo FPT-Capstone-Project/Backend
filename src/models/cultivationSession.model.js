@@ -511,7 +511,7 @@ async function assignTraysForAdmin(sessionId, data, inspectedBy) {
         [
           assignment.rows[0].session_tray_id,
           inspectedBy ?? session.user_id,
-          'Initial report created after tray assignment',
+          'Báo cáo ban đầu được tạo sau khi phân khay',
         ],
       );
     }
@@ -527,7 +527,7 @@ async function assignTraysForAdmin(sessionId, data, inspectedBy) {
     await client.query(
       `INSERT INTO cultivation_progress (
          session_id, current_stage, progress_percent, start_date, expected_harvest_date, description
-       ) VALUES ($1, 'FRUITING_INITIATION', $3, CURRENT_DATE, $2::date, 'Cultivation started after tray assignment')`,
+       ) VALUES ($1, 'FRUITING_INITIATION', $3, CURRENT_DATE, $2::date, 'Đã bắt đầu trồng sau khi phân khay')`,
       [
         sessionId,
         started.rows[0].harvest_date,
@@ -847,7 +847,7 @@ async function updateHarvestReadinessForAdmin(sessionId, data) {
        ) VALUES ($1, $2, $3, $4::timestamptz::date, $5::date, $6, $7)`,
       [sessionId, latest.current_stage, readinessProgressPercent, session.start_at,
         session.harvest_date, latest.condition,
-        data.notes ?? (data.harvestReady ? 'Harvest readiness confirmed' : 'Not ready for harvest')],
+        data.notes ?? (data.harvestReady ? 'Đã xác nhận sẵn sàng thu hoạch' : 'Chưa sẵn sàng thu hoạch')],
     );
     if (data.harvestReady && session.harvest_status !== 'HARVEST_READY') {
       await notifyHarvestReady(client, sessionId);
@@ -1138,7 +1138,7 @@ async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspected
             latestProgress.start_date,
             latestProgress.expected_harvest_date,
             latestProgress.condition,
-            'Harvest readiness confirmed automatically',
+            'Đã tự động xác nhận sẵn sàng thu hoạch',
           ],
         );
         await notifyHarvestReady(client, sessionId, readinessNotificationAuthor);
@@ -1166,7 +1166,7 @@ async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspected
           latestProgress.start_date,
           latestProgress.expected_harvest_date,
           latestProgress.condition,
-          'Harvest readiness reset after tray growth update',
+          'Đặt lại trạng thái sẵn sàng thu hoạch sau khi cập nhật tăng trưởng của khay',
         ],
       );
     }
@@ -1331,7 +1331,7 @@ async function completeForAdmin(sessionId, note) {
         latestProgress?.start_date ?? session.start_at,
         latestProgress?.expected_harvest_date ?? session.harvest_date,
         latestProgress?.condition ?? null,
-        'Cultivation session completed',
+        'Phiên trồng đã hoàn tất',
       ],
     );
     const releasedTraysResult = await client.query(
