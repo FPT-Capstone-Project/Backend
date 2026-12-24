@@ -684,8 +684,8 @@ async function updateGrowthForAdmin(sessionId, data) {
         [sessionId, data.expectedHarvestDate]);
       await client.query(
         `INSERT INTO notifications (user_id, notification_type, title, message, reference_type, reference_id)
-         VALUES ($1, 'OPERATOR_MESSAGE', 'Expected harvest date updated', $2, 'CULTIVATION_SESSION', $3)`,
-        [session.user_id, 'Expected harvest date changed to ' + data.expectedHarvestDate, sessionId],
+         VALUES ($1, 'OPERATOR_MESSAGE', 'Đã cập nhật ngày thu hoạch dự kiến', $2, 'CULTIVATION_SESSION', $3)`,
+        [session.user_id, 'Ngày thu hoạch dự kiến đã được đổi thành ' + data.expectedHarvestDate, sessionId],
       );
       session.harvest_date = data.expectedHarvestDate;
     }
@@ -769,8 +769,8 @@ async function hasBlockingHarvestIssues(client, sessionId) {
 async function notifyHarvestReady(client, sessionId, createdBy = null) {
   await client.query(
     `INSERT INTO notifications (user_id, notification_type, title, message, reference_type, reference_id, created_by)
-     SELECT o.user_id, 'OPERATOR_MESSAGE', 'Mushrooms ready for harvest',
-            'Please choose pickup at the farm or external delivery.', 'CULTIVATION_SESSION', s.session_id, $2
+     SELECT o.user_id, 'OPERATOR_MESSAGE', 'Nấm đã sẵn sàng thu hoạch',
+            'Vui lòng chọn nhận nấm tại trang trại hoặc giao hàng bên ngoài.', 'CULTIVATION_SESSION', s.session_id, $2
      FROM cultivation_sessions s
      JOIN order_items oi ON oi.order_item_id = s.order_item_id
      JOIN orders o ON o.order_id = oi.order_id
@@ -1085,7 +1085,7 @@ async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspected
        SELECT s.session_id, $2, GREATEST(COALESCE(p.progress_percent, 0), $3),
               CASE WHEN p.progress_id IS NULL THEN s.start_at::date ELSE p.start_date END,
               CASE WHEN p.progress_id IS NULL THEN s.harvest_date ELSE p.expected_harvest_date END,
-              p.condition, p.description, statement_timestamp()
+              p.condition, $4, statement_timestamp()
        FROM cultivation_sessions s
        LEFT JOIN LATERAL (
          SELECT progress_id, progress_percent, start_date, expected_harvest_date, condition, description
@@ -1099,6 +1099,12 @@ async function synchronizeTrayGrowth(client, sessionId, sessionTrayId, inspected
         sessionId,
         growthStatus,
         await getConfiguredProgressPercentForStage(client, mushroomTypeId, growthStatus),
+        `Đã chuyển sang giai đoạn ${({
+          FRUITING_INITIATION: 'hình thành quả thể',
+          PINNING: 'hình thành nụ',
+          YOUNG_FRUITING: 'nấm non',
+          MATURATION: 'trưởng thành',
+        }[growthStatus] ?? growthStatus)}`,
       ],
     );
   }
@@ -1434,7 +1440,7 @@ async function cancelForAdmin(sessionId, reason) {
         latestProgress?.start_date ?? session.start_at,
         latestProgress?.expected_harvest_date ?? session.harvest_date,
         latestProgress?.condition ?? null,
-        `Cultivation session cancelled: ${reason}`,
+        `Phiên trồng đã bị hủy: ${reason}`,
       ],
     );
     const releasedTraysResult = await client.query(

@@ -431,7 +431,7 @@ async function completeHarvestRequest(client, request) {
        WHERE session_id = $1 AND status = 'ACTIVE')`, [request.session_id],
   );
   await client.query(
-    `UPDATE cultivation_session_trays SET status = 'RELEASED', notes = 'Awaiting sanitation after harvest'
+    `UPDATE cultivation_session_trays SET status = 'RELEASED', notes = 'Đang chờ vệ sinh sau khi bàn giao thu hoạch'
      WHERE session_id = $1 AND status = 'ACTIVE'`, [request.session_id],
   );
   await client.query(

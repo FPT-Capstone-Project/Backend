@@ -43,7 +43,7 @@ completed_sessions AS (
 ),
 released_assignments AS (
   UPDATE public.cultivation_session_trays st
-  SET status = 'RELEASED', notes = 'Awaiting sanitation after harvest'
+  SET status = 'RELEASED', notes = 'Đang chờ vệ sinh sau khi bàn giao thu hoạch'
   FROM ready r WHERE st.session_id = r.session_id AND st.status = 'ACTIVE'
   RETURNING st.tray_id
 ),

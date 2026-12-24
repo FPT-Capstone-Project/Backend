@@ -472,7 +472,13 @@ async function changeStage(sessionId, nextStage) {
         sessionId,
         nextStage,
         updated.rows[0].harvest_date,
-        `Spawn stage changed to ${nextStage}`,
+        `Giai đoạn phôi đã chuyển sang ${({ 
+          PENDING: 'chờ xử lý',
+          SPAWN_RESTING: 'ủ/nghỉ',
+          MYCELIAL_DEVELOPMENT: 'phát triển sợi nấm',
+          THERMAL_SHOCK: 'sốc nhiệt',
+          READY_FOR_CULTIVATION: 'sẵn sàng trồng',
+        }[nextStage] ?? nextStage)}`,
         await getConfiguredProgressPercentForStage(client, session.mushroom_type_id, nextStage),
       ],
     );

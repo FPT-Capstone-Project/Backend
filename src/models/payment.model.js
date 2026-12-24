@@ -409,8 +409,8 @@ async function markOrderRefundPending(client, orderId) {
     `INSERT INTO notifications (
        user_id, notification_type, title, message, reference_type, reference_id
      )
-     SELECT user_id, 'PAYMENT_REFUND_REQUIRED', 'Payment received - refund required',
-            'Your payment was received after the cultivation hold expired and the required resources are no longer available. Our team will process your refund.',
+     SELECT user_id, 'PAYMENT_REFUND_REQUIRED', 'Đã nhận thanh toán - cần hoàn tiền',
+            'Thanh toán của bạn đã được nhận sau khi thời gian giữ phiên trồng hết hạn và tài nguyên cần thiết không còn khả dụng. Chúng tôi sẽ xử lý hoàn tiền cho bạn.',
             'ORDER', $1
      FROM orders
      WHERE order_id = $1`,
@@ -503,7 +503,7 @@ async function fulfillCultivationPlan(client, orderId, plan) {
        session_id, current_stage, progress_percent, start_date,
        expected_harvest_date, description
      )
-     VALUES ($1, 'SPAWN_PENDING', $3, CURRENT_DATE, $2::date, 'Spawn allocated after payment; awaiting farm acceptance')`,
+     VALUES ($1, 'SPAWN_PENDING', $3, CURRENT_DATE, $2::date, 'Đã phân bổ spawn sau thanh toán; đang chờ trang trại xác nhận')`,
     [
       session.session_id,
       session.harvest_date,
@@ -514,8 +514,8 @@ async function fulfillCultivationPlan(client, orderId, plan) {
     `INSERT INTO notifications (
        user_id, notification_type, title, message, reference_type, reference_id
      )
-     SELECT user_id, 'CULTIVATION_STARTED', 'Your spawn is being prepared',
-            'Your mushroom spawn has been allocated and is awaiting farm processing.',
+     SELECT user_id, 'CULTIVATION_STARTED', 'Phôi nấm của bạn đang được chuẩn bị',
+            'Phôi nấm của bạn đã được phân bổ và đang chờ trang trại xử lý.',
             'CULTIVATION_SESSION', $2
      FROM orders
      WHERE order_id = $1`,

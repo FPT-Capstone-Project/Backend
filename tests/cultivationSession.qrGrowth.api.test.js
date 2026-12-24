@@ -272,7 +272,7 @@ test('cultivation tray growth APIs work against the repository schema', async (t
     t.mock.timers.setTime(Date.parse('2026-11-26T03:00:00Z'));
     assert.equal((await update('first', 'MATURATION')).status, 200);
     assert.equal((await readReadiness()).harvest_ready_at.toISOString(), readyAt);
-    assert.equal((await db.query("SELECT count(*)::int AS total FROM notifications WHERE title = 'Mushrooms ready for harvest'")).rows[0].total, 1);
+    assert.equal((await db.query("SELECT count(*)::int AS total FROM notifications WHERE title = 'Nấm đã sẵn sàng thu hoạch'")).rows[0].total, 1);
     assert.deepEqual((await db.query(
       'SELECT email_type, reference_id, recipient, payload FROM email_outbox',
     )).rows, [{ email_type: 'HARVEST_READY', reference_id: 1, recipient: 'customer@example.test', payload: { customerName: 'Customer' } }]);
@@ -349,7 +349,7 @@ test('cultivation tray growth APIs work against the repository schema', async (t
     const notification = await db.query(
       `SELECT created_by FROM notifications
        WHERE reference_type = 'CULTIVATION_SESSION' AND reference_id = 1
-         AND title = 'Mushrooms ready for harvest'
+         AND title = 'Nấm đã sẵn sàng thu hoạch'
        ORDER BY notification_id DESC LIMIT 1`,
     );
     assert.equal(notification.rows[0].created_by, 2);
